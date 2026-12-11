@@ -3,7 +3,6 @@ import {
   MqttOutputs,
   ExtensionOutputs,
   MqttOutputState,
-  OutputSource,
   HomeConnectionStatus,
   RequestStatus,
   DiagnosticLogEntry,
@@ -12,6 +11,7 @@ import {
   JsonCommandResponse,
   LastCommandOutcome,
 } from '../types';
+import { isExpectedPumpAck, isPumpCommand } from '../utils/pumpState';
 
 export const BROKER_CONFIG = {
   host: 'z9befe1c.ala.asia-southeast1.emqxsl.com',
@@ -23,8 +23,9 @@ export const BROKER_CONFIG = {
     reply: 'farm/home01/reply',
     connection: 'farm/home01/connection',
   },
-  timeoutMs: 8000, // 8-second local UI timeout
-  commandTtlMs: 10000, // 10-second TTL (<= 15000 ms limit)
+  timeoutMs: 8000,      // 8-second local UI timeout
+  commandTtlMs: 10000,   // 10-second command TTL (<= 15000 ms limit)
+  settlingIntervalMs: 1000, // 1-second settling interval enforced after transactions
 };
 
 const INITIAL_OUTPUTS: MqttOutputs = {
@@ -41,6 +42,13 @@ const INITIAL_OUTPUTS: MqttOutputs = {
 const INITIAL_EXTENSIONS: ExtensionOutputs = {
   V9: { state: 'UNKNOWN', source: 'NONE' },
   V10: { state: 'UNKNOWN', source: 'NONE' },
+  P1: {
+    state: 'UNKNOWN',
+    source: 'NONE',
+    ackAt: null,
+    lastConfirmedState: null,
+    lastConfirmedAt: null,
+  },
 };
 
 function generateUUID(): string {
@@ -63,6 +71,7 @@ export interface MqttServiceListener {
   ) => void;
   onRequestStatusChange: (status: RequestStatus, pendingCommand?: MqttCommand) => void;
   onRequiresStatusRefreshChange: (required: boolean) => void;
+  onSettlingChange: (isSettling: boolean) => void;
   onLastCommandOutcome: (outcome: LastCommandOutcome) => void;
   onDiagnostic: (entry: DiagnosticLogEntry) => void;
 }
@@ -81,24 +90,28 @@ class MqttService {
   private isStale = false;
   private lastValidReplyTime: number | null = null;
 
-  // Transaction tracking: exactly ONE pending request across STATUS & actuator commands
+  // Single transaction lock: exactly ONE pending request across all channels
   private activePendingRequest: JsonCommandRequest | null = null;
   private requestStatus: RequestStatus = 'idle';
   private requestTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Startup and uncertain actuator results require successful STATUS before another actuator command
+  // 1-second settling interval tracking after each transaction
+  private settlingUntil = 0;
+  private settlingTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Status refresh required on initial startup and after uncertain outcomes
   private requiresStatusRefresh = true;
   private lastOutcome: LastCommandOutcome | null = null;
 
   public subscribeListener(listener: MqttServiceListener): () => void {
     this.listeners.add(listener);
-    // Push current states immediately
     listener.onConnectionChange(this.isConnected, this.isConnecting);
     listener.onReplySubscribedChange(this.replySubscribed);
     listener.onHomeStatusChange(this.homeStatus);
     listener.onOutputsChange(this.outputs, this.extensions, this.isStale, this.lastValidReplyTime);
     listener.onRequestStatusChange(this.requestStatus, this.activePendingRequest?.command);
     listener.onRequiresStatusRefreshChange(this.requiresStatusRefresh);
+    listener.onSettlingChange(Date.now() < this.settlingUntil);
     if (this.lastOutcome) {
       listener.onLastCommandOutcome(this.lastOutcome);
     }
@@ -144,7 +157,7 @@ class MqttService {
       this.client.on('connect', () => {
         this.isConnected = true;
         this.isConnecting = false;
-        // Require STATUS refresh on initial startup
+        // Startup requires deliberate STATUS before actuator commands
         this.requiresStatusRefresh = true;
         this.listeners.forEach((l) => {
           l.onConnectionChange(true, false);
@@ -171,6 +184,7 @@ class MqttService {
         this.isConnecting = false;
         this.replySubscribed = false;
         this.clearPendingTimeout();
+        this.clearSettlingTimer();
         this.activePendingRequest = null;
         this.requestStatus = 'idle';
 
@@ -178,6 +192,7 @@ class MqttService {
           l.onConnectionChange(false, false);
           l.onReplySubscribedChange(false);
           l.onRequestStatusChange(this.requestStatus);
+          l.onSettlingChange(false);
         });
         if (wasConnected) {
           this.addDiagnostic('warn', 'Broker connection closed.');
@@ -214,7 +229,7 @@ class MqttService {
   }
 
   /**
-   * Main message dispatcher
+   * Main incoming message dispatcher
    */
   private handleIncomingMessage(topic: string, rawText: string) {
     if (topic === BROKER_CONFIG.topics.connection) {
@@ -235,8 +250,6 @@ class MqttService {
       return;
     }
 
-    this.addDiagnostic('rx', `[Reply] ${rawText}`);
-
     // Try parsing as JSON command response first
     if (rawText.startsWith('{') && rawText.endsWith('}')) {
       try {
@@ -246,7 +259,7 @@ class MqttService {
           return;
         }
       } catch {
-        // Fall back to raw text parsing
+        // Fall back to plain text handling
       }
     }
 
@@ -256,54 +269,33 @@ class MqttService {
       return;
     }
 
-    // Other legacy or plain text diagnostic replies
-    if (this.activePendingRequest) {
-      const pendingCmd = this.activePendingRequest.command;
-      this.clearPendingTimeout();
-      this.activePendingRequest = null;
-      this.requestStatus = 'error';
-
-      const outcome: LastCommandOutcome = {
-        command: pendingCmd,
-        result: 'raw_diagnostic',
-        detail: rawText,
-        timestamp: Date.now(),
-        id: '',
-      };
-      this.lastOutcome = outcome;
-
-      if (rawText.startsWith('TIMEOUT')) {
-        this.requestStatus = 'timeout';
-        this.isStale = true;
-        this.requiresStatusRefresh = true;
-      }
-
-      this.listeners.forEach((l) => {
-        l.onRequestStatusChange(this.requestStatus);
-        l.onRequiresStatusRefreshChange(this.requiresStatusRefresh);
-        l.onLastCommandOutcome(outcome);
-      });
-    }
+    // Unformatted diagnostics: log strictly without overwriting tracked requests
+    this.addDiagnostic('rx', `[Unformatted Reply] ${rawText}`);
   }
 
   /**
    * Handles structured JSON command_result response
+   * Strictly enforces: Only matching non-empty request ID completes a tracked request
    */
   private handleJsonCommandResult(response: JsonCommandResponse) {
-    const { id, command, result, detail = '' } = response;
+    const { id = '', command = '', result = '', detail = '' } = response;
 
-    // Check if ID matches current pending request
+    // Log exact result + detail + request ID + command with timestamp (no credentials)
+    this.addDiagnostic(
+      'rx',
+      `[Command Result] result="${result}" id="${id}" cmd="${command}" detail="${detail}"`
+    );
+
+    // Rule: Complete an app-tracked request ONLY for a matching non-empty ID
     const isMatchingId =
       this.activePendingRequest &&
-      id &&
       id.trim() !== '' &&
       id === this.activePendingRequest.id;
 
     if (!isMatchingId) {
-      // Unsolicited or unmatched message: log without completing another request
       this.addDiagnostic(
         'warn',
-        `Unmatched/Unsolicited JSON: id="${id || 'empty'}", cmd="${command}", result="${result}"`
+        `Ignored unmatched/unsolicited response: id="${id}", expected="${this.activePendingRequest?.id || 'none'}"`
       );
       return;
     }
@@ -312,29 +304,46 @@ class MqttService {
     this.clearPendingTimeout();
     this.activePendingRequest = null;
 
+    // Start 1-second settling interval after the transaction completes
+    this.triggerSettlingCooldown();
+
+    let effectiveResult = result;
+    let effectiveDetail = detail;
+
+    if (
+      effectiveResult === 'acknowledged' &&
+      isPumpCommand(currentReq.command) &&
+      !isExpectedPumpAck(currentReq.command, detail)
+    ) {
+      effectiveResult = 'controller_error';
+      effectiveDetail = `WRONG_ACK: expected ACK,P1,${currentReq.command === 'P1_ON' ? 'ON' : 'OFF'}, got ${detail || '<empty>'}`;
+    }
+
     const outcome: LastCommandOutcome = {
       command: currentReq.command,
-      result: result,
-      detail: detail,
+      result: effectiveResult,
+      detail: effectiveDetail,
       timestamp: Date.now(),
       id: currentReq.id,
     };
     this.lastOutcome = outcome;
 
-    switch (result) {
+    switch (effectiveResult) {
       case 'acknowledged': {
+        // Controller ACK received
         this.requestStatus = 'received';
-        this.applyAcknowledgedEffect(currentReq.command);
+        this.applyAcknowledgedEffect(currentReq.command, effectiveDetail);
         break;
       }
 
       case 'status_received': {
+        // Fresh status received from controller
         this.requestStatus = 'received';
         this.isStale = false;
         this.lastValidReplyTime = Date.now();
         this.requiresStatusRefresh = false;
 
-        // Detail may contain the raw status string
+        // Detail contains the raw snapshot
         if (detail && detail.includes('STATUS,MAIN')) {
           this.parseAndApplyRawStatus(detail);
         }
@@ -346,9 +355,32 @@ class MqttService {
         break;
       }
 
+      case 'busy':
+      case 'rejected': {
+        // Request was NOT forwarded by Home to the controller.
+        // Preserve previous output state and freshness; do NOT newly mark uncertain!
+        // Preserve any pre-existing uncertainty.
+        this.requestStatus = result === 'busy' ? 'busy' : 'rejected';
+
+        // Do not require STATUS after every busy or expired request;
+        // Only require STATUS if Home explicitly responded with a STATUS-required rejection.
+        const detailLower = detail.toLowerCase();
+        if (detailLower.includes('status_required') || detailLower.includes('status required')) {
+          this.requiresStatusRefresh = true;
+          this.listeners.forEach((l) => l.onRequiresStatusRefreshChange(true));
+        }
+        break;
+      }
+
+      case 'duplicate': {
+        // Duplicate request: do not claim new execution or confirmed state
+        this.requestStatus = 'duplicate';
+        break;
+      }
+
       case 'partial':
-      case 'controller_error':
-      case 'unconfirmed': {
+      case 'controller_error': {
+        // Command was transmitted but resulted in an error or partial controller execution
         // Mark affected output information uncertain. Do not assume no effect.
         this.requestStatus = 'error';
         this.requiresStatusRefresh = true;
@@ -361,9 +393,19 @@ class MqttService {
         break;
       }
 
-      case 'rejected':
-      case 'duplicate':
-      case 'busy':
+      case 'unconfirmed': {
+        // Outcome unknown
+        this.requestStatus = 'unconfirmed';
+        this.requiresStatusRefresh = true;
+        this.markCommandOutputsUncertain(currentReq.command);
+
+        this.listeners.forEach((l) => {
+          l.onRequiresStatusRefreshChange(this.requiresStatusRefresh);
+          l.onOutputsChange(this.outputs, this.extensions, this.isStale, this.lastValidReplyTime);
+        });
+        break;
+      }
+
       default: {
         this.requestStatus = 'error';
         break;
@@ -377,19 +419,25 @@ class MqttService {
   }
 
   /**
-   * Raw STATUS string parser (e.g. STATUS,MAIN,DO1=OFF...)
+   * Raw Main STATUS snapshot parser (e.g. STATUS,MAIN,DO1=OFF,...)
+   * Clears uncertainty for all DO1–DO8 outputs from this snapshot.
+   * Does NOT clear V9/V10 uncertainty.
    */
   private handleRawStatusReply(rawText: string) {
+    this.addDiagnostic('rx', `[Raw Status] ${rawText}`);
+
     const success = this.parseAndApplyRawStatus(rawText);
     if (success) {
       this.isStale = false;
       this.lastValidReplyTime = Date.now();
       this.requiresStatusRefresh = false;
 
+      // If a plain or tracked STATUS was pending, complete it
       if (this.activePendingRequest && this.activePendingRequest.command === 'STATUS') {
         this.clearPendingTimeout();
         this.activePendingRequest = null;
         this.requestStatus = 'received';
+        this.triggerSettlingCooldown();
       }
 
       this.listeners.forEach((l) => {
@@ -400,15 +448,18 @@ class MqttService {
     }
   }
 
+  /**
+   * Updates all DO1–DO8 from a valid snapshot and clears their uncertainty.
+   * Explicitly preserves V9/V10 states and pre-existing V9/V10 uncertainty.
+   */
   private parseAndApplyRawStatus(text: string): boolean {
-    const tokens = text.split(',');
-    const newOutputs: Partial<Record<keyof MqttOutputs, MqttOutputState>> = {};
+    const matches = text.match(/DO[1-8]=(?:ON|OFF)/g);
+    if (!matches) return false;
 
-    for (let i = 1; i < tokens.length; i++) {
-      const match = tokens[i].trim().match(/^(DO[1-8])=(ON|OFF)$/);
-      if (match) {
-        newOutputs[match[1] as keyof MqttOutputs] = match[2] as MqttOutputState;
-      }
+    const newOutputs: Partial<Record<keyof MqttOutputs, MqttOutputState>> = {};
+    for (const m of matches) {
+      const [key, val] = m.split('=');
+      newOutputs[key as keyof MqttOutputs] = val as MqttOutputState;
     }
 
     const requiredKeys: (keyof MqttOutputs)[] = [
@@ -418,6 +469,7 @@ class MqttService {
 
     if (allValid) {
       for (const k of requiredKeys) {
+        // Snapshot clears uncertainty for DO1-DO8
         this.outputs[k] = {
           state: newOutputs[k]!,
           source: 'STATUS',
@@ -431,7 +483,7 @@ class MqttService {
   /**
    * On acknowledged: label resulting values as ACK-based until STATUS refresh.
    */
-  private applyAcknowledgedEffect(cmd: MqttCommand) {
+  private applyAcknowledgedEffect(cmd: MqttCommand, detail = '') {
     if (cmd.startsWith('DO')) {
       const match = cmd.match(/^(DO[1-8])_(ON|OFF)$/);
       if (match) {
@@ -445,7 +497,18 @@ class MqttService {
     } else if (cmd.startsWith('V10_')) {
       const state = cmd === 'V10_ON' ? 'ON' : 'OFF';
       this.extensions.V10 = { state, source: 'ACK' };
+    } else if (isPumpCommand(cmd) && isExpectedPumpAck(cmd, detail)) {
+      const now = Date.now();
+      const state: 'ON' | 'OFF' = cmd === 'P1_ON' ? 'ON' : 'OFF';
+      this.extensions.P1 = {
+        state,
+        source: 'ACK',
+        ackAt: now,
+        lastConfirmedState: state,
+        lastConfirmedAt: now,
+      };
     } else if (cmd === 'ALL_ON' || cmd === 'ALL_OFF') {
+      // ALL_ON / ALL_OFF affects DO1-DO8 and V9/V10 only — never P1.
       const state: MqttOutputState = cmd === 'ALL_ON' ? 'ON' : 'OFF';
       (Object.keys(this.outputs) as (keyof MqttOutputs)[]).forEach((k) => {
         this.outputs[k] = { state, source: 'ACK' };
@@ -460,7 +523,7 @@ class MqttService {
   }
 
   /**
-   * On partial / controller_error / unconfirmed: mark affected output uncertain.
+   * On unconfirmed / partial / controller_error: conservatively mark affected output uncertain.
    */
   private markCommandOutputsUncertain(cmd: MqttCommand) {
     if (cmd.startsWith('DO')) {
@@ -473,6 +536,15 @@ class MqttService {
       this.extensions.V9 = { state: 'UNCERTAIN', source: 'NONE' };
     } else if (cmd.startsWith('V10_')) {
       this.extensions.V10 = { state: 'UNCERTAIN', source: 'NONE' };
+    } else if (isPumpCommand(cmd)) {
+      const prev = this.extensions.P1;
+      this.extensions.P1 = {
+        state: 'UNCERTAIN',
+        source: 'NONE',
+        ackAt: null,
+        lastConfirmedState: prev?.lastConfirmedState ?? null,
+        lastConfirmedAt: prev?.lastConfirmedAt ?? null,
+      };
     } else if (cmd === 'ALL_ON' || cmd === 'ALL_OFF') {
       (Object.keys(this.outputs) as (keyof MqttOutputs)[]).forEach((k) => {
         this.outputs[k] = { state: 'UNCERTAIN', source: 'NONE' };
@@ -483,10 +555,34 @@ class MqttService {
   }
 
   /**
-   * Sends a command using fresh UUID and Date.now() timestamp.
-   * Disallows queuing while disconnected.
-   * Disallows multiple pending requests.
-   * If actuator command and requiresStatusRefresh is true, rejects sending.
+   * 1-Second Settling Cooldown Enforcement
+   * Disables new requests for at least 1 second after transaction completion.
+   */
+  private triggerSettlingCooldown() {
+    this.settlingUntil = Date.now() + BROKER_CONFIG.settlingIntervalMs;
+    this.listeners.forEach((l) => l.onSettlingChange(true));
+
+    this.clearSettlingTimer();
+    this.settlingTimer = setTimeout(() => {
+      this.listeners.forEach((l) => l.onSettlingChange(false));
+      this.settlingTimer = null;
+    }, BROKER_CONFIG.settlingIntervalMs);
+  }
+
+  private clearSettlingTimer() {
+    if (this.settlingTimer) {
+      clearTimeout(this.settlingTimer);
+      this.settlingTimer = null;
+    }
+  }
+
+  /**
+   * Send JSON command to Home ESP32.
+   * Safeguards:
+   * - Must be connected with active reply subscription
+   * - Enforces 1-second settling interval
+   * - Exactly ONE pending request across all channels
+   * - Requires STATUS on startup and after uncertain outcomes
    */
   public sendCommand(command: MqttCommand): { success: boolean; reason?: string } {
     if (!this.client || !this.isConnected) {
@@ -497,11 +593,21 @@ class MqttService {
       return { success: false, reason: 'Reply subscription pending' };
     }
 
-    if (this.activePendingRequest) {
-      return { success: false, reason: 'Another request is currently pending' };
+    // Enforce 1-second settling interval
+    if (Date.now() < this.settlingUntil) {
+      const waitRemaining = Math.ceil((this.settlingUntil - Date.now()) / 100) / 10;
+      return {
+        success: false,
+        reason: `Settling interval active: Please wait ${waitRemaining}s before next request`,
+      };
     }
 
-    // Require STATUS before actuator commands when in uncertain state or initial startup
+    // Only one pending request across STATUS and all actuator channels
+    if (this.activePendingRequest) {
+      return { success: false, reason: 'Another request is currently in flight' };
+    }
+
+    // Require STATUS after startup or uncertain outcomes before actuator commands
     if (command !== 'STATUS' && this.requiresStatusRefresh) {
       return {
         success: false,
@@ -534,13 +640,14 @@ class MqttService {
           this.clearPendingTimeout();
           this.activePendingRequest = null;
           this.requestStatus = 'error';
+          this.triggerSettlingCooldown();
           this.addDiagnostic('error', `Publish failed: ${err.message}`);
           this.listeners.forEach((l) => l.onRequestStatusChange('error'));
         }
       }
     );
 
-    // 8-second local timeout
+    // 8-second local UI timeout
     this.clearPendingTimeout();
     this.requestTimeoutTimer = setTimeout(() => {
       if (this.activePendingRequest && this.activePendingRequest.id === request.id) {
@@ -549,21 +656,27 @@ class MqttService {
         this.isStale = true;
         this.requiresStatusRefresh = true;
 
-        // If it was an actuator command, mark affected outputs uncertain
+        // Local timeout marks affected actuator output uncertain without resetting to OFF
         if (command !== 'STATUS') {
           this.markCommandOutputsUncertain(command);
         }
 
+        this.triggerSettlingCooldown();
+
         const timeoutOutcome: LastCommandOutcome = {
           command,
           result: 'unconfirmed',
-          detail: 'Local UI timeout: No matching response received within 8 seconds',
+          detail: 'Local UI timeout (8s expired without matching reply from controller)',
           timestamp: Date.now(),
           id: request.id,
         };
         this.lastOutcome = timeoutOutcome;
 
-        this.addDiagnostic('warn', `Timeout for [${command}] id="${request.id.substring(0, 8)}..."`);
+        this.addDiagnostic(
+          'warn',
+          `[Local Timeout] result="unconfirmed" id="${request.id}" cmd="${command}" detail="8s timeout"`
+        );
+
         this.listeners.forEach((l) => {
           l.onRequestStatusChange('timeout');
           l.onRequiresStatusRefreshChange(this.requiresStatusRefresh);
@@ -589,6 +702,7 @@ class MqttService {
 
   public disconnect() {
     this.clearPendingTimeout();
+    this.clearSettlingTimer();
     this.activePendingRequest = null;
     this.requestStatus = 'idle';
 
@@ -606,9 +720,9 @@ class MqttService {
     this.replySubscribed = false;
     this.homeStatus = 'unknown';
     this.requiresStatusRefresh = true;
+    this.settlingUntil = 0;
     this.lastOutcome = null;
 
-    // Reset output states to initial unknown
     this.outputs = JSON.parse(JSON.stringify(INITIAL_OUTPUTS));
     this.extensions = JSON.parse(JSON.stringify(INITIAL_EXTENSIONS));
     this.isStale = false;
@@ -620,6 +734,7 @@ class MqttService {
       l.onHomeStatusChange(this.homeStatus);
       l.onRequestStatusChange('idle');
       l.onRequiresStatusRefreshChange(true);
+      l.onSettlingChange(false);
       l.onOutputsChange(this.outputs, this.extensions, false, null);
     });
 

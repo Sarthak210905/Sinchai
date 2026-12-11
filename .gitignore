@@ -8,3 +8,16 @@ npm-debug.*
 *.apk
 *.aab
 
+# Local secrets & credentials (NEVER commit to GitHub)
+src/firebase/firebaseCredentials.ts
+.env
+.env.*
+!.env.example
+*.local
+backend/node_modules/
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/*serviceAccount*.json
+backend/*firebase-adminsdk*.json
+backend/*.key

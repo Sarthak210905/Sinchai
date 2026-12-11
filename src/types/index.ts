@@ -36,12 +36,22 @@ export interface UserProfile {
 // MQTT Hardware Integration Types (Valve Control Firmware)
 // ============================================================
 
+export type AppHardwareMode =
+  | 'DEMO'
+  | 'BACKEND_READ_ONLY'
+  | 'BACKEND_LIVE_PROTOTYPE'
+  | 'DIRECT_MQTT_DEV';
+
 export type MqttOutputState = 'ON' | 'OFF' | 'UNKNOWN' | 'UNCERTAIN';
 export type OutputSource = 'STATUS' | 'ACK' | 'NONE';
+export type FarmMemberRole = 'owner' | 'admin' | 'member' | 'worker';
 
 export interface OutputItemState {
   state: MqttOutputState;
   source: OutputSource;
+  ackAt?: number | null;
+  lastConfirmedState?: 'ON' | 'OFF' | null;
+  lastConfirmedAt?: number | null;
 }
 
 export interface MqttOutputs {
@@ -58,11 +68,22 @@ export interface MqttOutputs {
 export interface ExtensionOutputs {
   V9: OutputItemState;
   V10: OutputItemState;
+  P1: OutputItemState;
 }
 
 export type HomeConnectionStatus = 'online' | 'offline' | 'unknown';
 
-export type RequestStatus = 'idle' | 'pending' | 'received' | 'timeout' | 'error';
+export type RequestStatus =
+  | 'idle'
+  | 'pending'
+  | 'received'
+  | 'timeout'
+  | 'error'
+  | 'busy'
+  | 'rejected'
+  | 'duplicate'
+  | 'unconfirmed'
+  | 'settling';
 
 export type MqttCommand =
   | 'STATUS'
@@ -86,6 +107,8 @@ export type MqttCommand =
   | 'V9_OFF'
   | 'V10_ON'
   | 'V10_OFF'
+  | 'P1_ON'
+  | 'P1_OFF'
   | 'ALL_ON'
   | 'ALL_OFF';
 
@@ -137,4 +160,56 @@ export interface MqttCredentials {
   path: string;
   username: string;
   password: string;
+}
+
+// ── Role & Entry Separation ─────────────────────────────────
+export type AppEntryMode = 'farmer' | 'developer';
+
+// ── Soil Sensor Proposed Telemetry Schema ───────────────────
+export interface SolarSensorReading {
+  rawMoisture?: number;
+  temperature?: number;
+  unit?: string;
+}
+
+export interface SolarSensorNode {
+  id: string;
+  name: string;
+  batteryVoltage?: number; // Volts (raw reading only when available)
+  solarBankGroup?: string; // Association group (e.g., 'Bank-1')
+  batteryGroup?: string; // Battery association group
+  reading?: SolarSensorReading | number;
+  lastSeen?: number; // Unix timestamp (ms)
+  commissioned?: boolean;
+}
+
+// ── Soil Sensor Nodes 1..7 (Phase 8 Backend Read-Only) ──────
+export type SensorNodeId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type SensorFieldValue = number | 'sensor_error' | null;
+export type SensorNodeStatus = 'ok' | 'stale' | 'no_data' | 'controller_error' | 'unconfirmed';
+
+export interface BackendSensorRecord {
+  node: number;
+  temp: SensorFieldValue;
+  hum: SensorFieldValue;
+  soil: number | null;
+  light: number | null;
+  soil2: number | null;
+  age_s: number | null;
+  readAt: number | null;
+  lastSeenAt: number | null;
+  status: SensorNodeStatus;
+  lastResult?: SensorNodeStatus | string;
+  lastResultDetail?: string;
+  lastResultAt?: number | null;
+}
+
+export type SensorNodesMap = Record<string, BackendSensorRecord>;
+
+// ── Pump Auxiliary Relay State ──────────────────────────────
+export interface PumpRelayState {
+  id: string;
+  label: string;
+  configured: boolean; // false = "Mapping pending / Not configured"
+  state: 'OFF' | 'ON' | 'UNKNOWN';
 }

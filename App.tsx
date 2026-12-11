@@ -30,7 +30,7 @@ export default function App() {
         <LanguageProvider>
           <AuthProvider>
             <MqttProvider>
-              <StatusBar style="light" backgroundColor="#1B5E20" />
+              <StatusBar style="light" />
               <AppNavigator />
             </MqttProvider>
           </AuthProvider>

@@ -5,26 +5,35 @@ import {
   ScrollView,
   Dimensions,
   ActivityIndicator,
+  TouchableOpacity,
 } from 'react-native';
 import { Text, Card, Divider } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { LineChart } from 'react-native-chart-kit';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { ref, query, orderByChild, limitToLast, onValue } from 'firebase/database';
 import { db } from '../../firebase/config';
 import { useLanguage } from '../../context/LanguageContext';
+import { useMqtt } from '../../context/MqttContext';
 import { LanguageToggleButton } from '../../components/LanguageToggleButton';
 import { SensorData } from '../../types';
 import { formatTimestamp } from '../../utils/helpers';
+import { FEATURES } from '../../config/features';
+import { tokens } from '../../theme/tokens';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CHART_WIDTH = SCREEN_WIDTH - 32;
 
-const HistoryScreen: React.FC = () => {
+export const HistoryScreen: React.FC = () => {
   const { t } = useLanguage();
+  const { diagnostics, lastCommandOutcome } = useMqtt();
+
+  const [activeTab, setActiveTab] = useState<'commands' | 'sensors'>('commands');
   const [history, setHistory] = useState<SensorData[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Load sensor telemetry history from RTDB
   useEffect(() => {
     const historyRef = query(
       ref(db, 'sensors/history'),
@@ -47,7 +56,15 @@ const HistoryScreen: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // ── Chart data ──────────────────────────────────────────
+  // Filter hardware command outcomes from diagnostics or last outcome
+  const commandHistory = diagnostics.filter(
+    (d) =>
+      d.message.includes('Command') ||
+      d.message.includes('ACK') ||
+      d.message.includes('STATUS') ||
+      d.message.includes('Result')
+  );
+
   const labels =
     history.length > 0
       ? history.map((h) => {
@@ -58,7 +75,6 @@ const HistoryScreen: React.FC = () => {
 
   const moistureData = history.length > 0 ? history.map((h) => h.soilMoisture) : [0];
   const tempData = history.length > 0 ? history.map((h) => h.temperature) : [0];
-  const humidityData = history.length > 0 ? history.map((h) => h.humidity) : [0];
 
   const chartConfig = {
     backgroundColor: '#FFFFFF',
@@ -78,136 +94,204 @@ const HistoryScreen: React.FC = () => {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       {/* Header */}
-      <LinearGradient colors={['#2E7D32', '#388E3C']} style={styles.header}>
-        <View style={styles.headerLeft}>
-          <Text style={styles.headerTitle}>{t('historyTitle')}</Text>
-          <Text style={styles.headerSub}>{t('historySubtitle')}</Text>
+      <LinearGradient colors={[tokens.colors.brandDeep, tokens.colors.brandMid]} style={styles.header}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.headerTitle}>History & Logs</Text>
+            <Text style={styles.headerSub}>Farm {FEATURES.DEVICE_ID || FEATURES.FARM_ID} Activities</Text>
+          </View>
+          <LanguageToggleButton variant="glass" />
         </View>
-        <LanguageToggleButton variant="glass" />
+
+        {/* Tab switch */}
+        <View style={styles.tabContainer}>
+          <TouchableOpacity
+            style={[styles.tabBtn, activeTab === 'commands' && styles.tabBtnActive]}
+            onPress={() => setActiveTab('commands')}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons
+              name="history"
+              size={18}
+              color={activeTab === 'commands' ? tokens.colors.brandDeep : tokens.colors.textOnBrand}
+            />
+            <Text style={[styles.tabBtnText, activeTab === 'commands' && styles.tabBtnTextActive]}>
+              Command Transactions
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabBtn, activeTab === 'sensors' && styles.tabBtnActive]}
+            onPress={() => setActiveTab('sensors')}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons
+              name="chart-line"
+              size={18}
+              color={activeTab === 'sensors' ? tokens.colors.brandDeep : tokens.colors.textOnBrand}
+            />
+            <Text style={[styles.tabBtnText, activeTab === 'sensors' && styles.tabBtnTextActive]}>
+              Sensor Telemetry
+            </Text>
+          </TouchableOpacity>
+        </View>
       </LinearGradient>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-      >
-        {loading ? (
-          <ActivityIndicator
-            size="large"
-            color="#2E7D32"
-            style={{ marginTop: 48 }}
-          />
-        ) : history.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Text style={styles.emptyEmoji}>📡</Text>
-            <Text style={styles.emptyText}>{t('noHistory')}</Text>
-            <Text style={styles.emptySubText}>{t('noHistoryDesc')}</Text>
-          </View>
-        ) : (
-          <>
-            {/* Soil Moisture Chart */}
-            <Card style={styles.chartCard} elevation={2}>
-              <Card.Content>
-                <Text style={styles.chartTitle}>🌱 {t('soilMoisture')} (%)</Text>
-                <LineChart
-                  data={{
-                    labels,
-                    datasets: [{ data: moistureData, color: () => '#1565C0', strokeWidth: 2 }],
-                  }}
-                  width={CHART_WIDTH - 32}
-                  height={180}
-                  chartConfig={{ ...chartConfig, color: (o = 1) => `rgba(21, 101, 192, ${o})` }}
-                  bezier
-                  style={styles.chart}
-                  withInnerLines={false}
-                  withOuterLines
-                  withVerticalLabels
-                />
-              </Card.Content>
-            </Card>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {/* ── COMMANDS TAB ── */}
+        {activeTab === 'commands' && (
+          <View>
+            {/* Disclaimer Callout */}
+            <View style={styles.auditDisclaimer}>
+              <MaterialCommunityIcons name="information" size={20} color="#0369A1" style={{ marginRight: 8 }} />
+              <Text style={styles.auditDisclaimerText}>
+                Hardware records show confirmed controller transactions and matching ACKs. Physical irrigation duration is not computed from app button taps.
+              </Text>
+            </View>
 
-            {/* Temperature Chart */}
-            <Card style={styles.chartCard} elevation={2}>
-              <Card.Content>
-                <Text style={styles.chartTitle}>🌡️ {t('temperature')} (°C)</Text>
-                <LineChart
-                  data={{
-                    labels,
-                    datasets: [{ data: tempData, color: () => '#E65100', strokeWidth: 2 }],
-                  }}
-                  width={CHART_WIDTH - 32}
-                  height={180}
-                  chartConfig={{ ...chartConfig, color: (o = 1) => `rgba(230, 81, 0, ${o})` }}
-                  bezier
-                  style={styles.chart}
-                  withInnerLines={false}
-                  withOuterLines
-                />
-              </Card.Content>
-            </Card>
-
-            {/* Humidity Chart */}
-            <Card style={styles.chartCard} elevation={2}>
-              <Card.Content>
-                <Text style={styles.chartTitle}>💧 {t('humidity')} (%)</Text>
-                <LineChart
-                  data={{
-                    labels,
-                    datasets: [{ data: humidityData, color: () => '#00838F', strokeWidth: 2 }],
-                  }}
-                  width={CHART_WIDTH - 32}
-                  height={180}
-                  chartConfig={{ ...chartConfig, color: (o = 1) => `rgba(0, 131, 143, ${o})` }}
-                  bezier
-                  style={styles.chart}
-                  withInnerLines={false}
-                  withOuterLines
-                />
-              </Card.Content>
-            </Card>
-
-            {/* Reading List */}
-            <Text style={styles.sectionTitle}>{t('allReadings')}</Text>
-            {[...history].reverse().map((item, index) => (
-              <Card key={item.timestamp + index} style={styles.readingCard} elevation={1}>
+            {/* Last Command Result Highlight */}
+            {lastCommandOutcome && (
+              <Card style={styles.lastOutcomeCard} elevation={2}>
                 <Card.Content>
-                  <Text style={styles.readingTimestamp}>
-                    🕐 {formatTimestamp(item.timestamp, t)}
-                  </Text>
-                  <Divider style={styles.readingDivider} />
-                  <View style={styles.readingGrid}>
-                    <View style={styles.readingItem}>
-                      <Text style={styles.readingEmoji}>🌱</Text>
-                      <Text style={styles.readingValue}>
-                        {item.soilMoisture.toFixed(1)}%
+                  <View style={styles.outcomeHeader}>
+                    <Text style={styles.outcomeTitle}>Most Recent Transaction</Text>
+                    <View
+                      style={[
+                        styles.outcomeBadge,
+                        {
+                          backgroundColor:
+                            lastCommandOutcome.result === 'acknowledged' ||
+                            lastCommandOutcome.result.includes('received')
+                              ? '#DCFCE7'
+                              : '#FEE2E2',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.outcomeBadgeText,
+                          {
+                            color:
+                              lastCommandOutcome.result === 'acknowledged' ||
+                              lastCommandOutcome.result.includes('received')
+                                ? '#166534'
+                                : '#991B1B',
+                          },
+                        ]}
+                      >
+                        {lastCommandOutcome.result}
                       </Text>
-                      <Text style={styles.readingLabel}>{t('moistureShort')}</Text>
-                    </View>
-                    <View style={styles.readingItem}>
-                      <Text style={styles.readingEmoji}>🌡️</Text>
-                      <Text style={styles.readingValue}>
-                        {item.temperature.toFixed(1)}°C
-                      </Text>
-                      <Text style={styles.readingLabel}>{t('tempShort')}</Text>
-                    </View>
-                    <View style={styles.readingItem}>
-                      <Text style={styles.readingEmoji}>💧</Text>
-                      <Text style={styles.readingValue}>
-                        {item.humidity.toFixed(1)}%
-                      </Text>
-                      <Text style={styles.readingLabel}>{t('humidityShort')}</Text>
-                    </View>
-                    <View style={styles.readingItem}>
-                      <Text style={styles.readingEmoji}>🚿</Text>
-                      <Text style={styles.readingValue}>
-                        {item.waterFlow.toFixed(1)}
-                      </Text>
-                      <Text style={styles.readingLabel}>{t('flowShort')}</Text>
                     </View>
                   </View>
+
+                  <Text style={styles.outcomeCommand}>Command: {lastCommandOutcome.command}</Text>
+                  <Text style={styles.outcomeDetail}>Evidence: {lastCommandOutcome.detail}</Text>
+                  <Text style={styles.outcomeTime}>
+                    Timestamp: {formatTimestamp(lastCommandOutcome.timestamp, t)}
+                  </Text>
                 </Card.Content>
               </Card>
-            ))}
-          </>
+            )}
+
+            {/* Command History List */}
+            <Text style={styles.sectionHeading}>Transaction Audit Trail</Text>
+            {commandHistory.length === 0 ? (
+              <View style={styles.emptyContainer}>
+                <MaterialCommunityIcons name="clipboard-text-clock" size={48} color="#94A3B8" />
+                <Text style={styles.emptyTitle}>No Recent Hardware Commands</Text>
+                <Text style={styles.emptyDesc}>
+                  Confirmed valve and actuator requests from authorized farm operators will be recorded here.
+                </Text>
+              </View>
+            ) : (
+              commandHistory.map((item, idx) => (
+                <Card key={item.id ?? idx} style={styles.auditCard} elevation={1}>
+                  <Card.Content style={styles.auditCardContent}>
+                    <View style={styles.auditLeft}>
+                      <View
+                        style={[
+                          styles.auditDot,
+                          {
+                            backgroundColor:
+                              item.type === 'error'
+                                ? '#EF4444'
+                                : item.type === 'warn'
+                                ? '#F59E0B'
+                                : '#22C55E',
+                          },
+                        ]}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.auditMsg}>{item.message}</Text>
+                        <Text style={styles.auditTime}>{formatTimestamp(item.timestamp, t)}</Text>
+                      </View>
+                    </View>
+                  </Card.Content>
+                </Card>
+              ))
+            )}
+          </View>
+        )}
+
+        {/* ── SENSORS TAB ── */}
+        {activeTab === 'sensors' && (
+          <View>
+            {loading ? (
+              <ActivityIndicator size="large" color="#2E7D32" style={{ marginTop: 48 }} />
+            ) : history.length === 0 ? (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyEmoji}>📊</Text>
+                <Text style={styles.emptyTitle}>{t('noHistory')}</Text>
+                <Text style={styles.emptyDesc}>{t('noHistoryDesc')}</Text>
+              </View>
+            ) : (
+              <>
+                {/* Moisture Chart */}
+                <Card style={styles.chartCard} elevation={3}>
+                  <Card.Content>
+                    <Text style={styles.chartTitle}>💧 {t('soilMoisture')} (%)</Text>
+                    <LineChart
+                      data={{
+                        labels,
+                        datasets: [{ data: moistureData }],
+                      }}
+                      width={CHART_WIDTH - 32}
+                      height={180}
+                      chartConfig={{
+                        ...chartConfig,
+                        color: (opacity = 1) => `rgba(33, 150, 243, ${opacity})`,
+                        propsForDots: { r: '4', strokeWidth: '2', stroke: '#1976D2' },
+                      }}
+                      bezier
+                      style={styles.chart}
+                    />
+                  </Card.Content>
+                </Card>
+
+                {/* Temperature Chart */}
+                <Card style={styles.chartCard} elevation={3}>
+                  <Card.Content>
+                    <Text style={styles.chartTitle}>🌡️ {t('temperature')} (°C)</Text>
+                    <LineChart
+                      data={{
+                        labels,
+                        datasets: [{ data: tempData }],
+                      }}
+                      width={CHART_WIDTH - 32}
+                      height={180}
+                      chartConfig={{
+                        ...chartConfig,
+                        color: (opacity = 1) => `rgba(239, 108, 0, ${opacity})`,
+                        propsForDots: { r: '4', strokeWidth: '2', stroke: '#E65100' },
+                      }}
+                      bezier
+                      style={styles.chart}
+                    />
+                  </Card.Content>
+                </Card>
+              </>
+            )}
+          </View>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -215,62 +299,191 @@ const HistoryScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#1B5E20' },
+  safe: { flex: 1, backgroundColor: tokens.colors.canvas },
   header: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 16,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  headerTitle: {
+    fontSize: 21,
+    fontWeight: '800',
+    color: tokens.colors.textOnBrand,
+    letterSpacing: -0.3,
+  },
+  headerSub: {
+    fontSize: 12,
+    color: tokens.colors.textOnBrandMuted,
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  tabContainer: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: 14,
+    padding: 4,
+  },
+  tabBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    paddingTop: 14,
-    paddingBottom: 20,
+    justifyContent: 'center',
+    paddingVertical: 9,
+    borderRadius: 10,
+    gap: 6,
   },
-  headerLeft: { flex: 1, paddingRight: 8 },
-  headerTitle: { fontSize: 20, fontWeight: '700', color: '#FFFFFF' },
-  headerSub: { fontSize: 13, color: '#C8E6C9', marginTop: 2 },
-  scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 32 },
-
-  emptyContainer: { alignItems: 'center', marginTop: 60 },
-  emptyEmoji: { fontSize: 56 },
-  emptyText: { fontSize: 18, fontWeight: '700', color: '#424242', marginTop: 12 },
-  emptySubText: { fontSize: 13, color: '#9E9E9E', textAlign: 'center', marginTop: 8, paddingHorizontal: 24 },
-
-  chartCard: {
-    marginBottom: 16,
-    borderRadius: 16,
-    backgroundColor: '#FFFFFF',
-    overflow: 'hidden',
+  tabBtnActive: {
+    backgroundColor: tokens.colors.surface,
   },
-  chartTitle: { fontSize: 15, fontWeight: '700', color: '#1B5E20', marginBottom: 12 },
-  chart: { borderRadius: 12, marginLeft: -8 },
-
-  sectionTitle: {
-    fontSize: 16,
+  tabBtnText: {
+    fontSize: 12,
     fontWeight: '700',
-    color: '#1B5E20',
-    marginBottom: 12,
-    marginTop: 4,
+    color: tokens.colors.textOnBrand,
   },
-  readingCard: {
-    marginBottom: 10,
-    borderRadius: 14,
+  tabBtnTextActive: {
+    color: tokens.colors.brandDeep,
+  },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 36 },
+  auditDisclaimer: {
+    flexDirection: 'row',
+    backgroundColor: '#E0F2FE',
+    borderLeftWidth: 3,
+    borderLeftColor: '#0284C7',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 14,
+    alignItems: 'center',
+  },
+  auditDisclaimerText: {
+    flex: 1,
+    fontSize: 11,
+    color: '#075985',
+    lineHeight: 15,
+  },
+  lastOutcomeCard: {
     backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
-  readingTimestamp: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#424242',
-    marginBottom: 8,
-  },
-  readingDivider: { backgroundColor: '#E0E0E0', marginBottom: 10 },
-  readingGrid: {
+  outcomeHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
   },
-  readingItem: { alignItems: 'center', flex: 1 },
-  readingEmoji: { fontSize: 20, marginBottom: 2 },
-  readingValue: { fontSize: 14, fontWeight: '700', color: '#212121' },
-  readingLabel: { fontSize: 10, color: '#9E9E9E', textTransform: 'uppercase', marginTop: 2 },
+  outcomeTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  outcomeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  outcomeBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  outcomeCommand: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2E7D32',
+  },
+  outcomeDetail: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  outcomeTime: {
+    fontSize: 10,
+    color: '#94A3B8',
+    marginTop: 4,
+  },
+  sectionHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 10,
+  },
+  auditCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    marginBottom: 8,
+  },
+  auditCardContent: {
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  auditLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  auditDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  auditMsg: {
+    fontSize: 12,
+    color: '#1E293B',
+    fontWeight: '600',
+  },
+  auditTime: {
+    fontSize: 10,
+    color: '#94A3B8',
+    marginTop: 2,
+  },
+  chartCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    marginBottom: 16,
+  },
+  chartTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 8,
+  },
+  chart: {
+    marginVertical: 4,
+    borderRadius: 12,
+  },
+  emptyContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+  },
+  emptyEmoji: {
+    fontSize: 44,
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#334155',
+    marginBottom: 6,
+    marginTop: 8,
+  },
+  emptyDesc: {
+    fontSize: 12,
+    color: '#94A3B8',
+    textAlign: 'center',
+    lineHeight: 16,
+  },
 });
 
 export default HistoryScreen;

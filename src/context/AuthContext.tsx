@@ -15,14 +15,18 @@ import {
 } from 'firebase/auth';
 import { ref, set } from 'firebase/database';
 import { auth, db } from '../firebase/config';
-import { UserProfile } from '../types';
+import { UserProfile, AppEntryMode } from '../types';
 
 // ─── Context shape ───────────────────────────────────────────
 interface AuthContextType {
   user: User | null;
   userProfile: UserProfile | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  entryMode: AppEntryMode;
+  isDeveloper: boolean;
+  setEntryMode: (mode: AppEntryMode) => void;
+  switchEntryMode: (mode: AppEntryMode) => Promise<boolean>;
+  login: (email: string, password: string, desiredMode?: AppEntryMode) => Promise<void>;
   register: (
     email: string,
     password: string,
@@ -39,6 +43,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [entryMode, setEntryMode] = useState<AppEntryMode>('farmer');
+  const [isDeveloper, setIsDeveloper] = useState(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -50,17 +56,69 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           displayName: firebaseUser.displayName ?? '',
           farmName: '',           // loaded lazily or from DB if needed
         });
+
+        // Verify server-assigned developer custom claim
+        try {
+          const idTokenResult = await firebaseUser.getIdTokenResult();
+          const hasDevClaim = idTokenResult.claims && idTokenResult.claims.developer === true;
+          setIsDeveloper(!!hasDevClaim);
+        } catch {
+          setIsDeveloper(false);
+        }
       } else {
         setUserProfile(null);
+        setIsDeveloper(false);
+        setEntryMode('farmer');
       }
       setLoading(false);
     });
     return unsubscribe;
   }, []);
 
-  // ── Login ──────────────────────────────────────────────────
-  const login = async (email: string, password: string): Promise<void> => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
+  // ── Login with Mode Verification ───────────────────────────
+  const login = async (
+    email: string,
+    password: string,
+    desiredMode: AppEntryMode = 'farmer'
+  ): Promise<void> => {
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const idTokenResult = await credential.user.getIdTokenResult(true);
+    const hasDevClaim = idTokenResult.claims && idTokenResult.claims.developer === true;
+    setIsDeveloper(!!hasDevClaim);
+
+    // Enforce role authorization: Fail closed if developer entry requested without custom claim
+    if (desiredMode === 'developer') {
+      if (!hasDevClaim) {
+        await signOut(auth);
+        setIsDeveloper(false);
+        setEntryMode('farmer');
+        throw new Error(
+          'Developer access denied: This account does not possess the server-assigned { developer: true } custom claim. Please sign in via Farmer entry or contact a system administrator.'
+        );
+      }
+      setEntryMode('developer');
+    } else {
+      setEntryMode('farmer');
+    }
+  };
+
+  // ── Switch Entry Mode (Authorized only) ──────────────────────
+  const switchEntryMode = async (mode: AppEntryMode): Promise<boolean> => {
+    if (mode === 'developer') {
+      if (!user) return false;
+      const idTokenResult = await user.getIdTokenResult(true);
+      const hasDevClaim = idTokenResult.claims && idTokenResult.claims.developer === true;
+      if (!hasDevClaim) {
+        setIsDeveloper(false);
+        return false;
+      }
+      setIsDeveloper(true);
+      setEntryMode('developer');
+      return true;
+    } else {
+      setEntryMode('farmer');
+      return true;
+    }
   };
 
   // ── Register ───────────────────────────────────────────────
@@ -98,7 +156,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   return (
     <AuthContext.Provider
-      value={{ user, userProfile, loading, login, register, logout }}
+      value={{
+        user,
+        userProfile,
+        loading,
+        entryMode,
+        isDeveloper,
+        login,
+        register,
+        logout,
+        setEntryMode,
+        switchEntryMode,
+      }}
     >
       {children}
     </AuthContext.Provider>

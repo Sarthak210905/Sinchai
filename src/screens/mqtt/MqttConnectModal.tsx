@@ -8,11 +8,11 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { Text, TextInput, Button, Card, HelperText } from 'react-native-paper';
+import { Text, TextInput, Button, Card, Divider } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMqtt } from '../../context/MqttContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { BROKER_CONFIG } from '../../services/mqttService';
+import { AppHardwareMode } from '../../types';
 
 interface MqttConnectModalProps {
   visible: boolean;
@@ -21,14 +21,24 @@ interface MqttConnectModalProps {
 
 export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({ visible, onDismiss }) => {
   const { t } = useLanguage();
-  const { isConnected, isConnecting, connect, disconnect } = useMqtt();
+  const {
+    appMode,
+    setAppMode,
+    backendUrl,
+    setBackendUrl,
+    isConnected,
+    isConnecting,
+    connect,
+    disconnect,
+  } = useMqtt();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [tempBackendUrl, setTempBackendUrl] = useState(backendUrl);
 
-  const handleConnect = () => {
+  const handleConnectDirectMqtt = () => {
     if (!username.trim() || !password.trim()) {
       setErrorMessage(t('requiredFields'));
       return;
@@ -38,11 +48,24 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({ visible, onD
     onDismiss();
   };
 
-  const handleDisconnect = () => {
+  const handleDisconnectDirectMqtt = () => {
     disconnect();
     setUsername('');
     setPassword('');
     onDismiss();
+  };
+
+  const handleSaveBackendUrl = () => {
+    if (tempBackendUrl.trim()) {
+      setBackendUrl(tempBackendUrl.trim());
+    }
+  };
+
+  const handleSelectMode = (mode: AppHardwareMode) => {
+    if (appMode === 'DIRECT_MQTT_DEV' && isConnected && mode !== 'DIRECT_MQTT_DEV') {
+      disconnect();
+    }
+    setAppMode(mode);
   };
 
   return (
@@ -60,8 +83,8 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({ visible, onD
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerTitleRow}>
-              <MaterialCommunityIcons name="developer-board" size={24} color="#2E7D32" />
-              <Text style={styles.title}>{t('mqttSettingsTitle')}</Text>
+              <MaterialCommunityIcons name="cog" size={24} color="#2E7D32" />
+              <Text style={styles.title}>Hardware & Bridge Settings</Text>
             </View>
             <TouchableOpacity onPress={onDismiss} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <MaterialCommunityIcons name="close" size={24} color="#616161" />
@@ -69,116 +92,200 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({ visible, onD
           </View>
 
           <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-            {/* Development Mode Notice Card */}
-            <Card style={styles.noticeCard}>
-              <Card.Content style={styles.noticeContent}>
-                <MaterialCommunityIcons name="shield-alert-outline" size={22} color="#E65100" />
-                <View style={styles.noticeTextContainer}>
-                  <Text style={styles.noticeTitle}>Development Connection Only</Text>
-                  <Text style={styles.noticeDesc}>{t('mqttSettingsNotice')}</Text>
-                </View>
-              </Card.Content>
-            </Card>
+            {/* ── Mode Selection Section ── */}
+            <Text style={styles.sectionTitle}>Select Hardware Operation Mode</Text>
+            <Text style={styles.sectionSubtitle}>
+              Choose the operating architecture for this app instance:
+            </Text>
 
-            {/* Firmware Limitations Banner */}
-            <View style={styles.firmwareBanner}>
-              <MaterialCommunityIcons name="information-outline" size={18} color="#0277BD" />
-              <Text style={styles.firmwareBannerText}>{t('onlyStatusSupported')}</Text>
-            </View>
-
-            {/* Broker Info */}
-            <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>{t('brokerHost')}:</Text>
-              <Text style={styles.infoValue} numberOfLines={1} ellipsizeMode="middle">
-                {BROKER_CONFIG.host}
+            {/* Mode A: DEMO */}
+            <TouchableOpacity
+              onPress={() => handleSelectMode('DEMO')}
+              style={[styles.modeCard, appMode === 'DEMO' && styles.modeCardActive]}
+            >
+              <View style={styles.modeCardHeader}>
+                <MaterialCommunityIcons
+                  name="play-box-outline"
+                  size={22}
+                  color={appMode === 'DEMO' ? '#2E7D32' : '#757575'}
+                />
+                <Text style={[styles.modeCardTitle, appMode === 'DEMO' && styles.modeCardTitleActive]}>
+                  DEMO Mode (Default Deliverable)
+                </Text>
+              </View>
+              <Text style={styles.modeCardDesc}>
+                Simulated data and responses. Zero live network or MQTT publishing. Safe for review and demonstrations.
               </Text>
-            </View>
-            <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>{t('brokerPort')}:</Text>
-              <Text style={styles.infoValue}>{BROKER_CONFIG.port} (WSS / TLS)</Text>
-            </View>
+            </TouchableOpacity>
 
-            {/* Inputs (Shown if disconnected) */}
-            {!isConnected ? (
-              <View style={styles.formContainer}>
+            {/* Mode B: BACKEND READ-ONLY */}
+            <TouchableOpacity
+              onPress={() => handleSelectMode('BACKEND_READ_ONLY')}
+              style={[styles.modeCard, appMode === 'BACKEND_READ_ONLY' && styles.modeCardActive]}
+            >
+              <View style={styles.modeCardHeader}>
+                <MaterialCommunityIcons
+                  name="eye-outline"
+                  size={22}
+                  color={appMode === 'BACKEND_READ_ONLY' ? '#2E7D32' : '#757575'}
+                />
+                <Text style={[styles.modeCardTitle, appMode === 'BACKEND_READ_ONLY' && styles.modeCardTitleActive]}>
+                  Backend Read-Only (Stage A)
+                </Text>
+              </View>
+              <Text style={styles.modeCardDesc}>
+                Mirrors real hardware state from Firebase RTDB. All command publishing (including STATUS) is disabled.
+              </Text>
+            </TouchableOpacity>
+
+            {/* Mode C: BACKEND LIVE PROTOTYPE */}
+            <TouchableOpacity
+              onPress={() => handleSelectMode('BACKEND_LIVE_PROTOTYPE')}
+              style={[styles.modeCard, appMode === 'BACKEND_LIVE_PROTOTYPE' && styles.modeCardActive]}
+            >
+              <View style={styles.modeCardHeader}>
+                <MaterialCommunityIcons
+                  name="rocket-launch-outline"
+                  size={22}
+                  color={appMode === 'BACKEND_LIVE_PROTOTYPE' ? '#2E7D32' : '#757575'}
+                />
+                <Text style={[styles.modeCardTitle, appMode === 'BACKEND_LIVE_PROTOTYPE' && styles.modeCardTitleActive]}>
+                  Backend Live Prototype (Stage B)
+                </Text>
+              </View>
+              <Text style={styles.modeCardDesc}>
+                Authenticated HTTPS command submission. Enables STATUS, DO1_ON, and DO1_OFF only. Requires backend Stage B flag.
+              </Text>
+            </TouchableOpacity>
+
+            {/* Mode D: DIRECT_MQTT_DEV */}
+            <TouchableOpacity
+              onPress={() => handleSelectMode('DIRECT_MQTT_DEV')}
+              style={[styles.modeCard, appMode === 'DIRECT_MQTT_DEV' && styles.modeCardActive]}
+            >
+              <View style={styles.modeCardHeader}>
+                <MaterialCommunityIcons
+                  name="developer-board"
+                  size={22}
+                  color={appMode === 'DIRECT_MQTT_DEV' ? '#2E7D32' : '#757575'}
+                />
+                <Text style={[styles.modeCardTitle, appMode === 'DIRECT_MQTT_DEV' && styles.modeCardTitleActive]}>
+                  Direct MQTT (Development Only)
+                </Text>
+              </View>
+              <Text style={styles.modeCardDesc}>
+                Connects directly to EMQX broker via WebSocket TLS. Requires manual broker credentials.
+              </Text>
+            </TouchableOpacity>
+
+            <Divider style={{ marginVertical: 16 }} />
+
+            {/* ── Mode Specific Configuration ── */}
+            {appMode === 'BACKEND_READ_ONLY' || appMode === 'BACKEND_LIVE_PROTOTYPE' ? (
+              <View>
+                <Text style={styles.sectionTitle}>Backend Bridge Server URL</Text>
+                <Text style={styles.sectionSubtitle}>
+                  For physical phones on the same Wi-Fi, use your computer's LAN IP (e.g. http://192.168.1.50:3001) instead of localhost.
+                </Text>
                 <TextInput
-                  label={t('mqttUsername')}
+                  mode="outlined"
+                  value={tempBackendUrl}
+                  onChangeText={setTempBackendUrl}
+                  onBlur={handleSaveBackendUrl}
+                  placeholder="http://localhost:3001"
+                  outlineColor="#E0E0E0"
+                  activeOutlineColor="#2E7D32"
+                  style={styles.input}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Button
+                  mode="outlined"
+                  onPress={handleSaveBackendUrl}
+                  textColor="#2E7D32"
+                  style={{ marginTop: 8 }}
+                >
+                  Save Backend URL
+                </Button>
+              </View>
+            ) : appMode === 'DIRECT_MQTT_DEV' ? (
+              <View>
+                <Text style={styles.sectionTitle}>Direct MQTT Broker Credentials</Text>
+                <Text style={styles.sectionSubtitle}>
+                  Credentials remain strictly in memory and are wiped when the app closes or logs out.
+                </Text>
+
+                {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+
+                <TextInput
+                  label="Username"
                   value={username}
                   onChangeText={(val) => {
                     setUsername(val);
-                    if (errorMessage) setErrorMessage('');
+                    setErrorMessage('');
                   }}
                   mode="outlined"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholder={t('enterUsername')}
+                  placeholder="Enter MQTT username"
+                  outlineColor="#E0E0E0"
+                  activeOutlineColor="#2E7D32"
                   style={styles.input}
-                  left={<TextInput.Icon icon="account" />}
                 />
 
                 <TextInput
-                  label={t('mqttPassword')}
+                  label="Password"
                   value={password}
                   onChangeText={(val) => {
                     setPassword(val);
-                    if (errorMessage) setErrorMessage('');
+                    setErrorMessage('');
                   }}
                   mode="outlined"
                   secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={t('enterPassword')}
-                  style={styles.input}
-                  left={<TextInput.Icon icon="lock" />}
                   right={
                     <TextInput.Icon
                       icon={showPassword ? 'eye-off' : 'eye'}
                       onPress={() => setShowPassword(!showPassword)}
                     />
                   }
+                  outlineColor="#E0E0E0"
+                  activeOutlineColor="#2E7D32"
+                  style={styles.input}
                 />
 
-                {errorMessage ? (
-                  <HelperText type="error" visible={!!errorMessage}>
-                    {errorMessage}
-                  </HelperText>
-                ) : null}
-
-                <Button
-                  mode="contained"
-                  onPress={handleConnect}
-                  loading={isConnecting}
-                  disabled={isConnecting}
-                  style={styles.actionBtn}
-                  buttonColor="#2E7D32"
-                  icon="connection"
-                >
-                  {isConnecting ? t('brokerConnecting') : t('connect')}
-                </Button>
+                {isConnected ? (
+                  <Button
+                    mode="contained"
+                    buttonColor="#C62828"
+                    onPress={handleDisconnectDirectMqtt}
+                    style={styles.btn}
+                  >
+                    Disconnect Broker
+                  </Button>
+                ) : (
+                  <Button
+                    mode="contained"
+                    buttonColor="#2E7D32"
+                    loading={isConnecting}
+                    disabled={isConnecting}
+                    onPress={handleConnectDirectMqtt}
+                    style={styles.btn}
+                  >
+                    Connect Broker
+                  </Button>
+                )}
               </View>
             ) : (
-              <View style={styles.connectedBox}>
-                <View style={styles.statusBadge}>
-                  <MaterialCommunityIcons name="check-circle" size={20} color="#2E7D32" />
-                  <Text style={styles.statusBadgeText}>{t('brokerConnected')}</Text>
-                </View>
-                <Text style={styles.sessionNotice}>
-                  Session is active with in-memory credentials.
+              <Card style={{ backgroundColor: '#EDE7F6', padding: 12, borderRadius: 8 }}>
+                <Text style={{ color: '#4A148C', fontWeight: 'bold' }}>DEMO Mode Active</Text>
+                <Text style={{ color: '#6A1B9A', fontSize: 13, marginTop: 4 }}>
+                  No credentials or server URLs are needed. You can safely preview all valve interactions, status refreshes, and uncertain states without hardware or network dependencies.
                 </Text>
-                <Button
-                  mode="contained"
-                  onPress={handleDisconnect}
-                  style={[styles.actionBtn, { marginTop: 16 }]}
-                  buttonColor="#C62828"
-                  icon="power"
-                >
-                  {t('disconnect')}
-                </Button>
-              </View>
+              </Card>
             )}
 
-            <Button mode="text" onPress={onDismiss} style={{ marginTop: 8 }}>
-              {t('close')}
+            <Button mode="text" onPress={onDismiss} textColor="#757575" style={{ marginTop: 20 }}>
+              Close Settings
             </Button>
           </ScrollView>
         </View>
@@ -190,7 +297,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({ visible, onD
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     justifyContent: 'flex-end',
   },
   modalContainer: {
@@ -198,14 +305,14 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     maxHeight: '90%',
-    paddingBottom: 24,
+    paddingBottom: 20,
   },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'center',
     paddingHorizontal: 20,
-    paddingTop: 18,
+    paddingTop: 20,
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#EEEEEE',
@@ -217,107 +324,67 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 18,
-    fontWeight: '700',
+    fontWeight: 'bold',
     color: '#212121',
   },
   scrollContent: {
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 24,
   },
-  noticeCard: {
-    backgroundColor: '#FFF8E1',
-    borderWidth: 1,
-    borderColor: '#FFE082',
-    borderRadius: 12,
-    marginBottom: 14,
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: 'bold',
+    color: '#212121',
+    marginBottom: 4,
   },
-  noticeContent: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-  },
-  noticeTextContainer: {
-    flex: 1,
-  },
-  noticeTitle: {
+  sectionSubtitle: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#E65100',
-    marginBottom: 2,
+    color: '#757575',
+    marginBottom: 12,
+    lineHeight: 18,
   },
-  noticeDesc: {
-    fontSize: 12,
-    color: '#5D4037',
-    lineHeight: 16,
+  modeCard: {
+    borderWidth: 1,
+    borderColor: '#E0E0E0',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
+    backgroundColor: '#FAFAFA',
   },
-  firmwareBanner: {
+  modeCardActive: {
+    borderColor: '#2E7D32',
+    backgroundColor: '#E8F5E9',
+  },
+  modeCardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#E1F5FE',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    marginBottom: 16,
+    marginBottom: 4,
   },
-  firmwareBannerText: {
+  modeCardTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#424242',
+  },
+  modeCardTitleActive: {
+    color: '#1B5E20',
+  },
+  modeCardDesc: {
     fontSize: 12,
-    color: '#01579B',
-    flex: 1,
+    color: '#616161',
     lineHeight: 16,
   },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F5F5F5',
-  },
-  infoLabel: {
-    fontSize: 13,
-    color: '#757575',
-    fontWeight: '500',
-  },
-  infoValue: {
-    fontSize: 13,
-    color: '#212121',
-    fontWeight: '600',
-    maxWidth: '65%',
-  },
-  formContainer: {
-    marginTop: 14,
-  },
   input: {
-    marginBottom: 12,
+    marginBottom: 10,
     backgroundColor: '#FFFFFF',
   },
-  actionBtn: {
-    borderRadius: 8,
-    paddingVertical: 4,
-    marginTop: 8,
+  btn: {
+    marginTop: 12,
   },
-  connectedBox: {
-    alignItems: 'center',
-    paddingVertical: 20,
-  },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E8F5E9',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
-  },
-  statusBadgeText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#2E7D32',
-  },
-  sessionNotice: {
+  errorText: {
+    color: '#C62828',
     fontSize: 12,
-    color: '#757575',
-    marginTop: 8,
+    marginBottom: 8,
   },
 });

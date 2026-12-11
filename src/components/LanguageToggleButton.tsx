@@ -1,6 +1,8 @@
 import React from 'react';
-import { TouchableOpacity, StyleSheet, Text, View } from 'react-native';
+import { TouchableOpacity, StyleSheet, Text } from 'react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLanguage } from '../context/LanguageContext';
+import { tokens } from '../theme/tokens';
 
 interface Props {
   variant?: 'light' | 'dark' | 'glass';
@@ -22,7 +24,12 @@ export const LanguageToggleButton: React.FC<Props> = ({ variant = 'glass' }) => 
         isLight && styles.lightButton,
       ]}
     >
-      <Text style={styles.globe}>🌐</Text>
+      <MaterialCommunityIcons
+        name="translate"
+        size={14}
+        color={isGlass ? tokens.colors.textOnBrand : tokens.colors.brandDeep}
+        style={styles.icon}
+      />
       <Text
         style={[
           styles.text,
@@ -30,7 +37,7 @@ export const LanguageToggleButton: React.FC<Props> = ({ variant = 'glass' }) => 
           isLight && styles.lightText,
         ]}
       >
-        {language === 'hi' ? 'English' : 'हिंदी'}
+        {language === 'hi' ? 'EN' : 'हिंदी'}
       </Text>
     </TouchableOpacity>
   );
@@ -40,33 +47,33 @@ const styles = StyleSheet.create({
   button: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    borderRadius: 20,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: tokens.radii.pill,
   },
   glassButton: {
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.45)',
+    borderColor: 'rgba(255, 255, 255, 0.24)',
   },
   lightButton: {
-    backgroundColor: '#E8F5E9',
+    backgroundColor: tokens.colors.brandTint,
     borderWidth: 1,
-    borderColor: '#A5D6A7',
+    borderColor: tokens.colors.borderStrong,
   },
-  globe: {
-    fontSize: 13,
+  icon: {
     marginRight: 5,
   },
   text: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
+    letterSpacing: 0.2,
   },
   glassText: {
-    color: '#FFFFFF',
+    color: tokens.colors.textOnBrand,
   },
   lightText: {
-    color: '#2E7D32',
+    color: tokens.colors.brandDeep,
   },
 });
 

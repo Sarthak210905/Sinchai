@@ -3,10 +3,11 @@ import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import AuthStack from './AuthStack';
-import MainTabs from './MainTabs';
+import FarmerTabs from './FarmerTabs';
+import DevTabs from './DevTabs';
 
-const AppNavigator: React.FC = () => {
-  const { user, loading } = useAuth();
+export const AppNavigator: React.FC = () => {
+  const { user, loading, entryMode, isDeveloper } = useAuth();
 
   if (loading) {
     return (
@@ -18,7 +19,13 @@ const AppNavigator: React.FC = () => {
 
   return (
     <NavigationContainer>
-      {user ? <MainTabs /> : <AuthStack />}
+      {!user ? (
+        <AuthStack />
+      ) : entryMode === 'developer' && isDeveloper ? (
+        <DevTabs />
+      ) : (
+        <FarmerTabs />
+      )}
     </NavigationContainer>
   );
 };

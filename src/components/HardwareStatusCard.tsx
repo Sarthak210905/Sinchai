@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
@@ -6,22 +6,32 @@ import {
   ActivityIndicator,
   Modal,
 } from 'react-native';
-import { Card, Text, Button, Divider, Chip, Switch } from 'react-native-paper';
+import { Card, Text, Button, Divider, Chip } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMqtt } from '../context/MqttContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
   MqttOutputs,
-  ExtensionOutputs,
   OutputItemState,
   MqttCommand,
 } from '../types';
 import { formatTimestamp } from '../utils/helpers';
+import {
+  getPumpDisplayInfo,
+  isPumpCommand,
+  normalizeClientPumpItem,
+} from '../utils/pumpState';
 import { MqttConnectModal } from '../screens/mqtt/MqttConnectModal';
 
 export const HardwareStatusCard: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const {
+    appMode,
+    backendUrl,
+    isBackendMode,
+    isDemoMode,
+    isLivePrototypeMode,
+    canControlPump,
     isConnected,
     isConnecting,
     replySubscribed,
@@ -33,25 +43,39 @@ export const HardwareStatusCard: React.FC = () => {
     requestStatus,
     pendingCommand,
     requiresStatusRefresh,
+    isSettling,
     lastCommandOutcome,
     diagnostics,
-    commissioningMode,
-    setCommissioningMode,
     sendCommand,
     readStatus,
     clearDiagnostics,
   } = useMqtt();
 
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
   const [settingsModalVisible, setSettingsModalVisible] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showLimitations, setShowLimitations] = useState(false);
 
-  // Confirmation Modal State
+  // Confirmation Modal State (Required before each ON/OFF action)
   const [confirmModalVisible, setConfirmModalVisible] = useState(false);
   const [selectedCommand, setSelectedCommand] = useState<MqttCommand | null>(null);
 
-  const canIssueRequest = isConnected && replySubscribed && requestStatus !== 'pending';
-  const canSendActuator = canIssueRequest && !requiresStatusRefresh;
+  const canIssueRequest = isDemoMode
+    ? requestStatus !== 'pending' && !isSettling
+    : appMode === 'BACKEND_READ_ONLY'
+    ? false
+    : isConnected && replySubscribed && requestStatus !== 'pending' && !isSettling;
+
+  const canSendActuator = isDemoMode
+    ? canIssueRequest
+    : appMode === 'BACKEND_READ_ONLY'
+    ? false
+    : canIssueRequest && !requiresStatusRefresh;
 
   const handlePromptCommand = (cmd: MqttCommand) => {
     setSelectedCommand(cmd);
@@ -66,31 +90,44 @@ export const HardwareStatusCard: React.FC = () => {
     setSelectedCommand(null);
   };
 
-  // Badge styling for DO and Extension states
-  const renderOutputItem = (
-    label: string,
-    item: OutputItemState,
-    isCommissioningTarget = false,
-    onPressOn?: () => void,
-    onPressOff?: () => void,
-    controlDisabled = false
-  ) => {
-    let bgColor = '#EEEEEE';
-    let textColor = '#616161';
-    let icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'] = 'help-circle-outline';
+  // DO Card item in 2-column layout with dedicated ON & OFF buttons
+  const renderDoItem = (key: keyof MqttOutputs) => {
+    const item = outputs[key];
+    const isDo1 = key === 'DO1';
+    const isChannelEnabled = isDemoMode || appMode === 'DIRECT_MQTT_DEV' || appMode === 'BACKEND_LIVE_PROTOTYPE';
 
-    if (item.state === 'ON') {
-      bgColor = '#E8F5E9';
-      textColor = '#2E7D32';
-      icon = 'check-circle';
-    } else if (item.state === 'OFF') {
-      bgColor = '#FFEBEE';
-      textColor = '#C62828';
-      icon = 'close-circle';
-    } else if (item.state === 'UNCERTAIN') {
-      bgColor = '#FFF3E0';
-      textColor = '#E65100';
-      icon = 'alert-circle';
+    const isStateOn = item.state === 'ON';
+    const isStateOff = item.state === 'OFF';
+    const isUncertain = item.state === 'UNCERTAIN';
+
+    let cardBg = '#F8FAFC';
+    let cardBorder = isDo1 ? '#2E7D32' : '#E2E8F0';
+    let textColor = '#64748B';
+    let iconName: React.ComponentProps<typeof MaterialCommunityIcons>['name'] = 'power-standby';
+    let statusPillBg = '#F1F5F9';
+    let statusPillText = '#475569';
+
+    if (isStateOn) {
+      cardBg = '#F0FDF4';
+      cardBorder = '#86EFAC';
+      textColor = '#15803D';
+      iconName = 'water-pump';
+      statusPillBg = '#DCFCE7';
+      statusPillText = '#166534';
+    } else if (isStateOff) {
+      cardBg = '#FEF2F2';
+      cardBorder = '#FECACA';
+      textColor = '#B91C1C';
+      iconName = 'water-pump-off';
+      statusPillBg = '#FEE2E2';
+      statusPillText = '#991B1B';
+    } else if (isUncertain) {
+      cardBg = '#FFFBEB';
+      cardBorder = '#FDE68A';
+      textColor = '#B45309';
+      iconName = 'alert-circle-outline';
+      statusPillBg = '#FEF3C7';
+      statusPillText = '#92400E';
     }
 
     const sourceTag =
@@ -104,56 +141,204 @@ export const HardwareStatusCard: React.FC = () => {
 
     return (
       <View
-        key={label}
+        key={key}
         style={[
-          styles.outputItem,
-          { backgroundColor: bgColor },
-          isCommissioningTarget && styles.commissioningTargetBorder,
+          styles.doCard,
+          {
+            backgroundColor: cardBg,
+            borderColor: cardBorder,
+            borderWidth: isDo1 ? 1.8 : 1.2,
+          },
         ]}
       >
-        <View style={styles.outputItemHeader}>
-          <Text style={styles.outputLabel}>{label}</Text>
-          <MaterialCommunityIcons name={icon} size={15} color={textColor} />
+        {/* Top: Channel Label & Icon */}
+        <View style={styles.doCardHeader}>
+          <View style={styles.doLabelRow}>
+            <Text style={styles.doLabel}>{key}</Text>
+            {isDo1 ? (
+              <View style={[styles.confirmedBadge, { backgroundColor: '#DCFCE7' }]}>
+                <Text style={[styles.confirmedBadgeText, { color: '#166534' }]}>MAIN</Text>
+              </View>
+            ) : isLivePrototypeMode ? (
+              <View style={[styles.confirmedBadge, { backgroundColor: '#E0F2FE' }]}>
+                <Text style={[styles.confirmedBadgeText, { color: '#0369A1' }]}>ACTIVE</Text>
+              </View>
+            ) : !isChannelEnabled ? (
+              <View style={[styles.confirmedBadge, { backgroundColor: '#ECEFF1' }]}>
+                <Text style={[styles.confirmedBadgeText, { color: '#78909C' }]}>LOCKED</Text>
+              </View>
+            ) : null}
+          </View>
+          <MaterialCommunityIcons name={iconName} size={20} color={textColor} />
         </View>
 
-        <Text style={[styles.outputStateText, { color: textColor }]}>
-          {item.state}
-        </Text>
-
-        {sourceTag ? (
-          <Text style={[styles.sourceBadge, { color: textColor }]} numberOfLines={1}>
-            {sourceTag}
-          </Text>
-        ) : null}
-
-        {/* Action buttons if controllable */}
-        {onPressOn && onPressOff && (
-          <View style={styles.inlineActionRow}>
-            <TouchableOpacity
-              onPress={onPressOn}
-              disabled={controlDisabled}
-              style={[
-                styles.inlineActionBtn,
-                styles.inlineBtnOn,
-                controlDisabled && styles.btnDisabled,
-              ]}
-            >
-              <Text style={styles.inlineBtnText}>{t('turnOn')}</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={onPressOff}
-              disabled={controlDisabled}
-              style={[
-                styles.inlineActionBtn,
-                styles.inlineBtnOff,
-                controlDisabled && styles.btnDisabled,
-              ]}
-            >
-              <Text style={styles.inlineBtnText}>{t('turnOff')}</Text>
-            </TouchableOpacity>
+        {/* State & Source Pill */}
+        <View style={styles.doStateRow}>
+          <View style={[styles.statePill, { backgroundColor: statusPillBg }]}>
+            <View style={[styles.stateDot, { backgroundColor: textColor }]} />
+            <Text style={[styles.doStateText, { color: textColor }]}>
+              {item.state}
+            </Text>
           </View>
-        )}
+          {sourceTag ? (
+            <Text style={[styles.doSourceTag, { color: textColor }]} numberOfLines={1}>
+              {sourceTag}
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Dedicated Action Buttons */}
+        <View style={styles.doButtonsRow}>
+          <Button
+            mode={isStateOn ? 'contained' : 'outlined'}
+            buttonColor={isStateOn ? '#16A34A' : 'transparent'}
+            textColor={isStateOn ? '#FFFFFF' : '#16A34A'}
+            disabled={!canSendActuator || !isChannelEnabled}
+            onPress={() => handlePromptCommand(`${key}_ON` as MqttCommand)}
+            style={[
+              styles.channelBtn,
+              !isStateOn && { borderColor: '#86EFAC', borderWidth: 1.2 },
+            ]}
+            contentStyle={styles.channelBtnContent}
+            labelStyle={styles.channelBtnLabel}
+            compact
+          >
+            {t('turnOn')}
+          </Button>
+
+          <Button
+            mode={isStateOff ? 'contained' : 'outlined'}
+            buttonColor={isStateOff ? '#DC2626' : 'transparent'}
+            textColor={isStateOff ? '#FFFFFF' : '#DC2626'}
+            disabled={!canSendActuator || !isChannelEnabled}
+            onPress={() => handlePromptCommand(`${key}_OFF` as MqttCommand)}
+            style={[
+              styles.channelBtn,
+              !isStateOff && { borderColor: '#FECACA', borderWidth: 1.2 },
+            ]}
+            contentStyle={styles.channelBtnContent}
+            labelStyle={styles.channelBtnLabel}
+            compact
+          >
+            {t('turnOff')}
+          </Button>
+        </View>
+      </View>
+    );
+  };
+
+  // Extension item (V9 / V10 via RS485)
+  const renderExtensionItem = (label: 'V9' | 'V10', item: OutputItemState) => {
+    const isChannelEnabled = isDemoMode || appMode === 'DIRECT_MQTT_DEV' || appMode === 'BACKEND_LIVE_PROTOTYPE';
+    const isStateOn = item.state === 'ON';
+    const isStateOff = item.state === 'OFF';
+    const isUnknown = item.state === 'UNKNOWN';
+    const isUncertain = item.state === 'UNCERTAIN';
+
+    let cardBg = '#F8FAFC';
+    let cardBorder = '#CBD5E1';
+    let textColor = '#64748B';
+    let iconName: React.ComponentProps<typeof MaterialCommunityIcons>['name'] = 'power-plug-outline';
+    let statusPillBg = '#F1F5F9';
+
+    if (isStateOn) {
+      cardBg = '#F0FDF4';
+      cardBorder = '#86EFAC';
+      textColor = '#15803D';
+      iconName = 'valve';
+      statusPillBg = '#DCFCE7';
+    } else if (isStateOff) {
+      cardBg = '#FEF2F2';
+      cardBorder = '#FECACA';
+      textColor = '#B91C1C';
+      iconName = 'valve-closed';
+      statusPillBg = '#FEE2E2';
+    } else if (isUncertain || isUnknown) {
+      cardBg = '#FFFBEB';
+      cardBorder = '#FDE68A';
+      textColor = '#B45309';
+      iconName = 'help-circle-outline';
+      statusPillBg = '#FEF3C7';
+    }
+
+    const sourceTag =
+      item.source === 'ACK'
+        ? 'Controller ACK'
+        : item.state === 'UNCERTAIN'
+        ? 'Uncertain'
+        : '';
+
+    return (
+      <View
+        key={label}
+        style={[
+          styles.doCard,
+          {
+            backgroundColor: cardBg,
+            borderColor: cardBorder,
+            borderWidth: 1.2,
+          },
+        ]}
+      >
+        <View style={styles.doCardHeader}>
+          <View style={styles.doLabelRow}>
+            <Text style={styles.doLabel}>{label}</Text>
+            <View style={[styles.confirmedBadge, { backgroundColor: '#E0F2FE' }]}>
+              <Text style={[styles.confirmedBadgeText, { color: '#0369A1' }]}>RS485</Text>
+            </View>
+          </View>
+          <MaterialCommunityIcons name={iconName} size={20} color={textColor} />
+        </View>
+
+        <View style={styles.doStateRow}>
+          <View style={[styles.statePill, { backgroundColor: statusPillBg }]}>
+            <View style={[styles.stateDot, { backgroundColor: textColor }]} />
+            <Text style={[styles.doStateText, { color: textColor }]}>
+              {item.state}
+            </Text>
+          </View>
+          {sourceTag ? (
+            <Text style={[styles.doSourceTag, { color: textColor }]} numberOfLines={1}>
+              {sourceTag}
+            </Text>
+          ) : null}
+        </View>
+
+        <View style={styles.doButtonsRow}>
+          <Button
+            mode={isStateOn ? 'contained' : 'outlined'}
+            buttonColor={isStateOn ? '#16A34A' : 'transparent'}
+            textColor={isStateOn ? '#FFFFFF' : '#16A34A'}
+            disabled={!canSendActuator || !isChannelEnabled}
+            onPress={() => handlePromptCommand(`${label}_ON` as MqttCommand)}
+            style={[
+              styles.channelBtn,
+              !isStateOn && { borderColor: '#86EFAC', borderWidth: 1.2 },
+            ]}
+            contentStyle={styles.channelBtnContent}
+            labelStyle={styles.channelBtnLabel}
+            compact
+          >
+            {t('turnOn')}
+          </Button>
+
+          <Button
+            mode={isStateOff ? 'contained' : 'outlined'}
+            buttonColor={isStateOff ? '#DC2626' : 'transparent'}
+            textColor={isStateOff ? '#FFFFFF' : '#DC2626'}
+            disabled={!canSendActuator || !isChannelEnabled}
+            onPress={() => handlePromptCommand(`${label}_OFF` as MqttCommand)}
+            style={[
+              styles.channelBtn,
+              !isStateOff && { borderColor: '#FECACA', borderWidth: 1.2 },
+            ]}
+            contentStyle={styles.channelBtnContent}
+            labelStyle={styles.channelBtnLabel}
+            compact
+          >
+            {t('turnOff')}
+          </Button>
+        </View>
       </View>
     );
   };
@@ -171,6 +356,9 @@ export const HardwareStatusCard: React.FC = () => {
 
   // Request status presentation
   const getRequestBadge = () => {
+    if (isSettling) {
+      return { text: 'Settling (1s)...', color: '#0277BD', bg: '#E1F5FE' };
+    }
     switch (requestStatus) {
       case 'pending':
         return {
@@ -180,10 +368,18 @@ export const HardwareStatusCard: React.FC = () => {
         };
       case 'received':
         return { text: t('statusReceived'), color: '#2E7D32', bg: '#E8F5E9' };
+      case 'busy':
+        return { text: 'Busy (Not Forwarded)', color: '#F57C00', bg: '#FFF8E1' };
+      case 'rejected':
+        return { text: 'Rejected (Not Forwarded)', color: '#D84315', bg: '#FBE9E7' };
+      case 'duplicate':
+        return { text: 'Duplicate Request', color: '#5D4037', bg: '#EFEBE9' };
+      case 'unconfirmed':
+        return { text: 'Unconfirmed Outcome', color: '#E65100', bg: '#FFF3E0' };
       case 'timeout':
         return { text: t('statusTimeout'), color: '#C62828', bg: '#FFEBEE' };
       case 'error':
-        return { text: 'Error / Rejected', color: '#B71C1C', bg: '#FFCDD2' };
+        return { text: 'Error / Partial', color: '#B71C1C', bg: '#FFCDD2' };
       default:
         return { text: t('statusIdle'), color: '#616161', bg: '#F5F5F5' };
     }
@@ -202,7 +398,15 @@ export const HardwareStatusCard: React.FC = () => {
               <MaterialCommunityIcons name="chip" size={24} color="#2E7D32" />
               <View>
                 <Text style={styles.cardTitle}>{t('hardwareTitle')}</Text>
-                <Text style={styles.devSubtitle}>{t('devNotice')}</Text>
+                <Text style={styles.devSubtitle}>
+                  {appMode === 'DEMO'
+                    ? 'DEMO Mode (Simulated Data)'
+                    : appMode === 'BACKEND_READ_ONLY'
+                    ? 'Backend Read-Only (Stage A)'
+                    : appMode === 'BACKEND_LIVE_PROTOTYPE'
+                    ? 'Stage B Live Prototype'
+                    : 'Direct MQTT (WebSocket Dev)'}
+                </Text>
               </View>
             </View>
 
@@ -210,29 +414,90 @@ export const HardwareStatusCard: React.FC = () => {
               onPress={() => setSettingsModalVisible(true)}
               style={[
                 styles.brokerPill,
-                { backgroundColor: isConnected ? '#E8F5E9' : '#FFEBEE' },
+                {
+                  backgroundColor:
+                    appMode === 'DEMO'
+                      ? '#EDE7F6'
+                      : appMode === 'BACKEND_READ_ONLY'
+                      ? '#E1F5FE'
+                      : isConnected
+                      ? '#E8F5E9'
+                      : '#FFEBEE',
+                },
               ]}
             >
               <View
                 style={[
                   styles.brokerDot,
-                  { backgroundColor: isConnected ? '#2E7D32' : '#C62828' },
+                  {
+                    backgroundColor:
+                      appMode === 'DEMO'
+                        ? '#7B1FA2'
+                        : appMode === 'BACKEND_READ_ONLY'
+                        ? '#0288D1'
+                        : isConnected
+                        ? '#2E7D32'
+                        : '#C62828',
+                  },
                 ]}
               />
               <Text
                 style={[
                   styles.brokerPillText,
-                  { color: isConnected ? '#2E7D32' : '#C62828' },
+                  {
+                    color:
+                      appMode === 'DEMO'
+                        ? '#7B1FA2'
+                        : appMode === 'BACKEND_READ_ONLY'
+                        ? '#0288D1'
+                        : isConnected
+                        ? '#2E7D32'
+                        : '#C62828',
+                  },
                 ]}
               >
-                {isConnecting
+                {appMode === 'DEMO'
+                  ? 'DEMO ACTIVE'
+                  : appMode === 'BACKEND_READ_ONLY'
+                  ? 'READ-ONLY RTDB'
+                  : isConnecting
                   ? t('brokerConnecting')
                   : isConnected
-                  ? t('brokerConnected')
+                  ? isLivePrototypeMode
+                    ? 'STAGE B CONNECTED'
+                    : t('brokerConnected')
                   : t('brokerDisconnected')}
               </Text>
             </TouchableOpacity>
           </View>
+
+          {/* Mode Banner */}
+          {appMode === 'DEMO' && (
+            <View style={[styles.warningBox, { backgroundColor: '#EDE7F6', borderColor: '#D1C4E9', marginTop: 10 }]}>
+              <MaterialCommunityIcons name="play-box-outline" size={18} color="#7B1FA2" />
+              <Text style={[styles.warningBoxText, { color: '#4A148C' }]}>
+                DEMO Mode: Visual simulation active. Actions are executed locally without MQTT or backend API publishing.
+              </Text>
+            </View>
+          )}
+
+          {appMode === 'BACKEND_READ_ONLY' && (
+            <View style={[styles.warningBox, { backgroundColor: '#E1F5FE', borderColor: '#B3E5FC', marginTop: 10 }]}>
+              <MaterialCommunityIcons name="eye-outline" size={18} color="#0288D1" />
+              <Text style={[styles.warningBoxText, { color: '#01579B' }]}>
+                Backend Read-Only (Stage A): Real-time hardware status is mirrored from Firebase RTDB. All command publishing (including Read Status) is disabled.
+              </Text>
+            </View>
+          )}
+
+          {appMode === 'BACKEND_LIVE_PROTOTYPE' && (
+            <View style={[styles.warningBox, { backgroundColor: '#FFF3E0', borderColor: '#FFE0B2', marginTop: 10 }]}>
+              <MaterialCommunityIcons name="shield-check-outline" size={18} color="#E65100" />
+              <Text style={[styles.warningBoxText, { color: '#BF360C' }]}>
+                Stage B Live Prototype: Authenticated HTTPS commands. DO1–DO8 valves and STATUS are active. Live testing requires backend ENABLE_COMMAND_STAGE_B=true.
+              </Text>
+            </View>
+          )}
 
           <Divider style={styles.divider} />
 
@@ -325,103 +590,19 @@ export const HardwareStatusCard: React.FC = () => {
 
           <Divider style={styles.divider} />
 
-          {/* ── Section 1: DO1 Commissioning Target ── */}
-          <View style={styles.commissioningSection}>
-            <View style={styles.commissioningHeaderRow}>
-              <View style={styles.commTitleWithIcon}>
-                <MaterialCommunityIcons name="shield-check" size={18} color="#2E7D32" />
-                <Text style={styles.commissioningTitle}>{t('commissioningTitle')}</Text>
-              </View>
-              <Chip compact style={styles.commChip}>
-                COMMISSIONING
-              </Chip>
+          {/* ── Section: DO1–DO8 Channels Active ── */}
+          <View style={styles.activeChannelsBanner}>
+            <View style={styles.activeChannelsHeader}>
+              <MaterialCommunityIcons name="valve" size={20} color="#2E7D32" />
+              <Text style={styles.activeChannelsTitle}>{t('do1to8Title')}</Text>
             </View>
-
-            <Text style={styles.commNoticeText}>{t('commissioningNotice')}</Text>
-
-            {/* DO1 Card with direct controls */}
-            <View style={styles.do1HighlightContainer}>
-              <View style={styles.do1InfoCol}>
-                <Text style={styles.do1Label}>DO1 Main Valve</Text>
-                <View style={styles.do1StateRow}>
-                  <Text style={[styles.do1StateText, { color: outputs.DO1.state === 'ON' ? '#2E7D32' : outputs.DO1.state === 'OFF' ? '#C62828' : '#E65100' }]}>
-                    {outputs.DO1.state}
-                  </Text>
-                  {outputs.DO1.source !== 'NONE' && (
-                    <Text style={styles.do1SourceText}>
-                      ({outputs.DO1.source === 'STATUS' ? t('statusBadge') : t('ackBadge')})
-                    </Text>
-                  )}
-                </View>
-              </View>
-
-              <View style={styles.do1ButtonsRow}>
-                <Button
-                  mode="contained"
-                  buttonColor="#2E7D32"
-                  disabled={!canSendActuator}
-                  onPress={() => handlePromptCommand('DO1_ON')}
-                  style={styles.commActionBtn}
-                  compact
-                >
-                  {t('turnOn')}
-                </Button>
-                <Button
-                  mode="contained"
-                  buttonColor="#C62828"
-                  disabled={!canSendActuator}
-                  onPress={() => handlePromptCommand('DO1_OFF')}
-                  style={styles.commActionBtn}
-                  compact
-                >
-                  {t('turnOff')}
-                </Button>
-              </View>
-            </View>
+            <Text style={styles.activeChannelsSubtitle}>{t('do1to8Subtitle')}</Text>
           </View>
 
-          <Divider style={styles.divider} />
-
-          {/* ── Commissioning Lock Toggle ── */}
-          <View style={styles.lockToggleRow}>
-            <View style={{ flex: 1, paddingRight: 8 }}>
-              <Text style={styles.lockToggleTitle}>
-                {commissioningMode ? t('unlockAdvancedControls') : t('lockAdvancedControls')}
-              </Text>
-              <Text style={styles.lockToggleDesc}>
-                {commissioningMode
-                  ? 'DO2–DO8, V9, V10, and ALL controls are currently locked for safety.'
-                  : t('advancedUnlockedNotice')}
-              </Text>
-            </View>
-            <Switch
-              value={!commissioningMode}
-              onValueChange={(unlocked) => setCommissioningMode(!unlocked)}
-              color="#2E7D32"
-            />
-          </View>
-
-          <Divider style={styles.divider} />
-
-          {/* ── Section 2: DO1–DO8 Grid ── */}
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>{t('outputsTitle')}</Text>
-          </View>
-
-          <View style={styles.outputsGrid}>
+          {/* ── 2-Column Responsive DO1–DO8 Control Grid ── */}
+          <View style={styles.doGrid}>
             {(['DO1', 'DO2', 'DO3', 'DO4', 'DO5', 'DO6', 'DO7', 'DO8'] as (keyof MqttOutputs)[]).map(
-              (key) => {
-                const isTarget = key === 'DO1';
-                const isLocked = commissioningMode && !isTarget;
-                return renderOutputItem(
-                  key,
-                  outputs[key],
-                  isTarget,
-                  !isLocked ? () => handlePromptCommand(`${key}_ON` as MqttCommand) : undefined,
-                  !isLocked ? () => handlePromptCommand(`${key}_OFF` as MqttCommand) : undefined,
-                  !canSendActuator || isLocked
-                );
-              }
+              (key) => renderDoItem(key)
             )}
           </View>
 
@@ -431,57 +612,106 @@ export const HardwareStatusCard: React.FC = () => {
 
           <Divider style={styles.divider} />
 
-          {/* ── Section 3: Extension Valves V9 / V10 ── */}
+          {/* ── Extension Valves V9 / V10 (RS485 Extension) ── */}
           <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>{t('extensionTitle')}</Text>
+            <Text style={styles.sectionTitle}>Extension Valves (V9 & V10 via RS485)</Text>
+            <Chip compact style={[styles.lockedChip, { backgroundColor: '#E0F2FE' }]}>
+              <Text style={{ color: '#0369A1', fontSize: 10, fontWeight: '700' }}>ACTIVE (RS485)</Text>
+            </Chip>
           </View>
 
-          <View style={styles.extensionRow}>
-            {(['V9', 'V10'] as (keyof ExtensionOutputs)[]).map((key) => {
-              const isLocked = commissioningMode;
-              return renderOutputItem(
-                key,
-                extensions[key],
-                false,
-                !isLocked ? () => handlePromptCommand(`${key}_ON` as MqttCommand) : undefined,
-                !isLocked ? () => handlePromptCommand(`${key}_OFF` as MqttCommand) : undefined,
-                !canSendActuator || isLocked
-              );
-            })}
+          <View style={styles.doGrid}>
+            {renderExtensionItem('V9', extensions.V9)}
+            {renderExtensionItem('V10', extensions.V10)}
           </View>
+
+          {(() => {
+            const normalizedP1 = normalizeClientPumpItem(extensions.P1, nowMs);
+            const p1Info = getPumpDisplayInfo(extensions.P1, nowMs, language, t);
+            const isP1On = normalizedP1.state === 'ON';
+            const isP1Off = normalizedP1.state === 'OFF';
+            const p1Allowed =
+              canControlPump &&
+              requestStatus !== 'pending' &&
+              !isSettling &&
+              (isDemoMode || !requiresStatusRefresh);
+            return (
+              <View
+                style={[
+                  styles.doCard,
+                  {
+                    width: '100%',
+                    marginTop: 10,
+                    backgroundColor: isP1On ? '#F0FDF4' : isP1Off ? '#FEF2F2' : '#FFFBEB',
+                    borderColor: isP1On ? '#86EFAC' : isP1Off ? '#FECACA' : '#FDE68A',
+                    borderWidth: 1.4,
+                  },
+                ]}
+              >
+                <View style={styles.doCardHeader}>
+                  <View style={styles.doLabelRow}>
+                    <Text style={styles.doLabel}>P1 ({t('p1CardTitle')})</Text>
+                    <View style={[styles.confirmedBadge, { backgroundColor: '#F3E8FF' }]}>
+                      <Text style={[styles.confirmedBadgeText, { color: '#7E22CE' }]}>RS485</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: isP1On ? '#15803D' : isP1Off ? '#B91C1C' : '#B45309' }}>
+                    {p1Info.stateLabel}
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11, color: '#475569', marginTop: 4 }}>
+                  {t('pumpSourceLabel')}: {p1Info.sourceLabel} • {t('pumpLastAckLabel')}: {p1Info.lastAckTimeText}
+                </Text>
+                {p1Info.lastConfirmedAgeText ? (
+                  <Text style={{ fontSize: 11, color: '#334155', fontWeight: '600', marginTop: 2 }}>
+                    {p1Info.lastConfirmedAgeText}
+                  </Text>
+                ) : null}
+                <View style={[styles.doButtonsRow, { marginTop: 8 }]}>
+                  <Button
+                    mode={isP1On ? 'contained' : 'outlined'}
+                    buttonColor={isP1On ? '#16A34A' : 'transparent'}
+                    textColor={isP1On ? '#FFFFFF' : '#16A34A'}
+                    disabled={!p1Allowed}
+                    onPress={() => handlePromptCommand('P1_ON')}
+                    style={[styles.channelBtn, !isP1On && { borderColor: '#86EFAC', borderWidth: 1.2 }]}
+                    contentStyle={styles.channelBtnContent}
+                    labelStyle={styles.channelBtnLabel}
+                    compact
+                  >
+                    {t('turnOn')}
+                  </Button>
+                  <Button
+                    mode={isP1Off ? 'contained' : 'outlined'}
+                    buttonColor={isP1Off ? '#DC2626' : 'transparent'}
+                    textColor={isP1Off ? '#FFFFFF' : '#DC2626'}
+                    disabled={!p1Allowed}
+                    onPress={() => handlePromptCommand('P1_OFF')}
+                    style={[styles.channelBtn, !isP1Off && { borderColor: '#FECACA', borderWidth: 1.2 }]}
+                    contentStyle={styles.channelBtnContent}
+                    labelStyle={styles.channelBtnLabel}
+                    compact
+                  >
+                    {t('turnOff')}
+                  </Button>
+                </View>
+              </View>
+            );
+          })()}
 
           <Text style={styles.disclaimerText}>
-            ℹ️ {t('extensionDisclaimer')}
+            ℹ️ Extension states show last acknowledged command only (Controller ACK). Not verified by Main STATUS or physical valve feedback.
           </Text>
 
-          {/* ── Section 4: ALL Commands (when unlocked) ── */}
-          {!commissioningMode && (
-            <View style={styles.allActionsContainer}>
-              <Text style={styles.allActionsLabel}>Bulk Actuation:</Text>
-              <View style={styles.allActionsRow}>
-                <Button
-                  mode="outlined"
-                  textColor="#2E7D32"
-                  style={styles.allBtn}
-                  disabled={!canSendActuator}
-                  onPress={() => handlePromptCommand('ALL_ON')}
-                >
-                  {t('allOn')}
-                </Button>
-                <Button
-                  mode="outlined"
-                  textColor="#C62828"
-                  style={styles.allBtn}
-                  disabled={!canSendActuator}
-                  onPress={() => handlePromptCommand('ALL_OFF')}
-                >
-                  {t('allOff')}
-                </Button>
-              </View>
-            </View>
-          )}
+          <Divider style={styles.divider} />
 
-          {/* ── Section 5: Last Command Result Card ── */}
+          {/* ── Bulk ALL Commands (Explicitly Locked) ── */}
+          <View style={styles.bulkLockedRow}>
+            <MaterialCommunityIcons name="lock-outline" size={16} color="#757575" />
+            <Text style={styles.bulkLockedText}>{t('allLockedNotice')}</Text>
+          </View>
+
+          {/* ── Last Command Result Card ── */}
           {lastCommandOutcome && (
             <View style={styles.lastOutcomeBox}>
               <View style={styles.lastOutcomeHeader}>
@@ -491,15 +721,24 @@ export const HardwareStatusCard: React.FC = () => {
                 </Chip>
               </View>
               <Text style={styles.lastOutcomeCmd}>Command: {lastCommandOutcome.command}</Text>
+              {lastCommandOutcome.id ? (
+                <Text style={styles.lastOutcomeCmd}>Request ID: {lastCommandOutcome.id}</Text>
+              ) : null}
               {lastCommandOutcome.detail ? (
                 <Text style={styles.lastOutcomeDetail}>Detail: {lastCommandOutcome.detail}</Text>
               ) : null}
+              <Text style={{ fontSize: 11, color: '#757575', marginTop: 4 }}>
+                {formatTimestamp(lastCommandOutcome.timestamp)}
+              </Text>
+              <Text style={[styles.disclaimerText, { marginTop: 6, fontStyle: 'italic' }]}>
+                ℹ️ API acceptance is not controller acknowledgement. Controller ACK acknowledges reception, not physical feedback of valve movement or water flow.
+              </Text>
             </View>
           )}
 
           <Divider style={styles.divider} />
 
-          {/* ── Section 6: Limitations Documentation Toggle ── */}
+          {/* ── Limitations Documentation Toggle ── */}
           <TouchableOpacity
             style={styles.diagToggleRow}
             onPress={() => setShowLimitations(!showLimitations)}
@@ -525,7 +764,7 @@ export const HardwareStatusCard: React.FC = () => {
 
           <Divider style={styles.divider} />
 
-          {/* ── Section 7: Diagnostics Section Toggle ── */}
+          {/* ── Diagnostics Section Toggle ── */}
           <TouchableOpacity
             style={styles.diagToggleRow}
             onPress={() => setShowDiagnostics(!showDiagnostics)}
@@ -583,7 +822,7 @@ export const HardwareStatusCard: React.FC = () => {
         </Card.Content>
       </Card>
 
-      {/* Confirmation Dialog */}
+      {/* Confirmation Modal */}
       <Modal
         visible={confirmModalVisible}
         transparent
@@ -598,7 +837,11 @@ export const HardwareStatusCard: React.FC = () => {
             </View>
 
             <Text style={styles.confirmMessage}>
-              {t('confirmCommandMessage').replace('%cmd%', selectedCommand || '')}
+              Are you sure you want to send command "{selectedCommand}"?
+              {"\n\n"}
+              {isPumpCommand(selectedCommand)
+                ? `⚠️ ${t('pumpStarterWarning')}`
+                : '⚠️ Notice: Controller ACK acknowledges command transmission, not physical confirmation of valve movement or water flow.'}
             </Text>
 
             <View style={styles.confirmActions}>
@@ -789,95 +1032,128 @@ const styles = StyleSheet.create({
     color: '#E65100',
     fontWeight: '700',
   },
-  commissioningSection: {
-    backgroundColor: '#F1F8E9',
+  activeChannelsBanner: {
+    backgroundColor: '#E8F5E9',
     borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#DCEDC8',
-  },
-  commissioningHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  commTitleWithIcon: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  commissioningTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#2E7D32',
-  },
-  commChip: {
-    backgroundColor: '#C8E6C9',
-    height: 22,
-  },
-  commNoticeText: {
-    fontSize: 11,
-    color: '#558B2F',
-    lineHeight: 15,
-    marginBottom: 8,
-  },
-  do1HighlightContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 8,
     padding: 10,
     borderWidth: 1,
     borderColor: '#C8E6C9',
+    marginBottom: 10,
   },
-  do1InfoCol: {
-    flex: 1,
-  },
-  do1Label: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#2E7D32',
-  },
-  do1StateRow: {
+  activeChannelsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 2,
+    marginBottom: 2,
   },
-  do1StateText: {
+  activeChannelsTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1B5E20',
+  },
+  activeChannelsSubtitle: {
+    fontSize: 11,
+    color: '#388E3C',
+    lineHeight: 15,
+  },
+  doGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  doCard: {
+    width: '48.5%',
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    borderColor: '#E2E8F0',
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 3,
+    marginBottom: 6,
+  },
+  do1CardBorder: {
+    borderColor: '#16A34A',
+    borderWidth: 1.8,
+  },
+  doCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  doLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  doLabel: {
     fontSize: 14,
     fontWeight: '800',
+    color: '#0F172A',
   },
-  do1SourceText: {
-    fontSize: 10,
-    color: '#757575',
+  confirmedBadge: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
   },
-  do1ButtonsRow: {
-    flexDirection: 'row',
-    gap: 6,
+  confirmedBadgeText: {
+    fontSize: 8,
+    fontWeight: '800',
+    color: '#166534',
   },
-  commActionBtn: {
-    borderRadius: 6,
-  },
-  lockToggleRow: {
+  doStateRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  statePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
     paddingVertical: 2,
+    borderRadius: 6,
   },
-  lockToggleTitle: {
+  stateDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  doStateText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#333333',
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
-  lockToggleDesc: {
-    fontSize: 11,
-    color: '#757575',
-    lineHeight: 15,
-    marginTop: 2,
+  doSourceTag: {
+    fontSize: 8,
+    fontWeight: '600',
+    color: '#64748B',
   },
+  doButtonsRow: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  channelBtn: {
+    flex: 1,
+    borderRadius: 8,
+  },
+  channelBtnContent: {
+    height: 32,
+  },
+  channelBtnLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    marginVertical: 0,
+    marginHorizontal: 0,
+  },
+
   sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -889,96 +1165,61 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#212121',
   },
-  outputsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 6,
+  lockedChip: {
+    backgroundColor: '#EEEEEE',
+    height: 20,
   },
   extensionRow: {
     flexDirection: 'row',
     gap: 8,
     marginBottom: 6,
   },
-  outputItem: {
-    width: '23.5%',
-    paddingVertical: 6,
-    paddingHorizontal: 4,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  commissioningTargetBorder: {
-    borderWidth: 1.5,
-    borderColor: '#2E7D32',
-  },
-  outputItemHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    width: '100%',
-    marginBottom: 2,
-  },
-  outputLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#424242',
-  },
-  outputStateText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  sourceBadge: {
-    fontSize: 8,
-    fontWeight: '600',
-    marginTop: 1,
-  },
-  inlineActionRow: {
-    flexDirection: 'row',
-    gap: 3,
-    marginTop: 4,
-    width: '100%',
-  },
-  inlineActionBtn: {
+  extCard: {
     flex: 1,
-    paddingVertical: 3,
-    borderRadius: 4,
-    alignItems: 'center',
-  },
-  inlineBtnOn: {
-    backgroundColor: '#2E7D32',
-  },
-  inlineBtnOff: {
-    backgroundColor: '#C62828',
-  },
-  btnDisabled: {
-    opacity: 0.35,
-  },
-  inlineBtnText: {
-    color: '#FFFFFF',
-    fontSize: 9,
-    fontWeight: '700',
-  },
-  allActionsContainer: {
-    marginTop: 10,
-    backgroundColor: '#FAFAFA',
     padding: 10,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#EEEEEE',
+    borderColor: '#E0E0E0',
   },
-  allActionsLabel: {
+  extCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  extLabel: {
     fontSize: 12,
     fontWeight: '700',
     color: '#424242',
-    marginBottom: 6,
   },
-  allActionsRow: {
+  extStateText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  extSourceTag: {
+    fontSize: 9,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  lockedNoticeText: {
+    fontSize: 11,
+    color: '#757575',
+    lineHeight: 15,
+  },
+  bulkLockedRow: {
     flexDirection: 'row',
-    gap: 10,
-  },
-  allBtn: {
-    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FAFAFA',
+    padding: 8,
     borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+  },
+  bulkLockedText: {
+    fontSize: 11,
+    color: '#757575',
+    flex: 1,
   },
   lastOutcomeBox: {
     marginTop: 12,

@@ -1,0 +1,57 @@
+{
+  "rules": {
+    "farms": {
+      "$farmId": {
+        "members": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid"
+          },
+          ".read": "auth != null && root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true && (root.child('farms').child($farmId).child('members').child(auth.uid).child('role').val() === 'admin' || root.child('farms').child($farmId).child('members').child(auth.uid).child('role').val() === 'owner')",
+          ".write": false
+        },
+        "sensors": {
+          "$nodeId": {
+            ".read": "auth != null && root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true",
+            ".write": false
+          }
+        },
+        "hardware": {
+          "$deviceId": {
+            "state": {
+              ".read": "auth != null && root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true",
+              ".write": false
+            },
+            "connection": {
+              ".read": "auth != null && root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true",
+              ".write": false
+            },
+            "inFlightLock": {
+              ".read": false,
+              ".write": false
+            },
+            "requests": {
+              "$requestId": {
+                ".read": "auth != null && root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true && (data.child('requestedBy').val() === auth.uid || root.child('farms').child($farmId).child('members').child(auth.uid).child('role').val() === 'admin' || root.child('farms').child($farmId).child('members').child(auth.uid).child('role').val() === 'owner')",
+                ".write": false
+              }
+            },
+            "diagnostics": {
+              ".read": "auth != null && (root.child('farms').child($farmId).child('members').child(auth.uid).child('active').val() === true || auth.token.developer === true)",
+              ".write": false
+            }
+          }
+        }
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "pump": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    }
+  }
+}

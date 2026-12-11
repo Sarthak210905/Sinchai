@@ -1,0 +1,23 @@
+{
+  "name": "sinchai-backend-bridge",
+  "version": "1.0.0",
+  "description": "Sinchai Cloud Backend Bridge between Firebase and EMQX MQTT broker",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.1.0",
+    "mqtt": "^5.10.4"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2"
+  }
+}
